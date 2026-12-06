@@ -20,6 +20,8 @@ PUBLIC_PATHS = {
     "/health",
     "/login",
     "/auth/login",
+    "/assets/birdmonitor-ostrero.png",  # logo y fondo del login
+    "/assets/login-bg.jpg",
     "/internal/mediamtx/auth",
 }
 NODE_PERMISSIONS = {

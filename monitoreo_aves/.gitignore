@@ -17,6 +17,7 @@ secrets/
 !frontend/assets/birdmonitor-ostrero.png
 !mobile/capacitor/**/*.png
 *.jpg
+!frontend/assets/login-bg.jpg
 *.db
 *.sqlite3
 venv/

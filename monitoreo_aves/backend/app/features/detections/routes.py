@@ -288,6 +288,28 @@ def get_detection_review(
     return review
 
 
+NOISE_OPTION = "Ruido ambiente"
+_birdnet_analyzer = None
+
+
+def _regional_species(lat: float, lon: float, when: datetime) -> list[str]:
+    """Lista de BirdNET (meta-modelo) para la zona y la semana del año."""
+    global _birdnet_analyzer
+    try:
+        if _birdnet_analyzer is None:
+            from birdnetlib.analyzer import Analyzer
+
+            _birdnet_analyzer = Analyzer()
+        week_48 = min(48, max(1, int(when.timetuple().tm_yday / 365 * 48) + 1))
+        # shortcut: sin cache entre peticiones; el meta-modelo es rapido, cachear si molesta
+        names = _birdnet_analyzer.return_predicted_species_list(
+            lat=lat, lon=lon, week_48=week_48
+        )
+        return [name.split("_", 1)[-1] for name in names]
+    except Exception:
+        return []
+
+
 @router.get("/species/options")
 def get_species_options(
     site_id: int | None = Query(default=None, ge=1),
@@ -306,9 +328,19 @@ def get_species_options(
         )
     if deployment_id is not None:
         query = query.filter(models.Detection.deployment_id == deployment_id)
-    species_rows = query.distinct().order_by(models.Detection.species.asc()).all()
+    options = {row[0] for row in query.distinct().all() if row[0]}
 
-    return [row[0] for row in species_rows if row[0]]
+    site = None
+    if deployment_id is not None:
+        deployment = db.get(models.Deployment, deployment_id)
+        site = deployment.site if deployment else None
+    elif site_id is not None:
+        site = db.get(models.Site, site_id)
+    if site is not None and site.lat is not None and site.lon is not None:
+        options.update(_regional_species(site.lat, site.lon, datetime.now()))
+
+    options.add(NOISE_OPTION)
+    return sorted(options, key=str.casefold)
 
 
 @router.get("/detections/{detection_id}/audio")

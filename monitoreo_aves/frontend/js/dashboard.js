@@ -167,12 +167,12 @@ function updateLocationControls() {
         deploymentSelect.innerHTML = `
             <option value="" ${selectedDeploymentId === null ? 'selected' : ''}>${allLabel}</option>
             ${locationDeployments.map(deployment => {
-                const state = deployment.active ? 'Actual' : 'Finalizada';
-                const period = deployment.active
-                    ? `desde ${formatDeploymentDate(deployment.started_at)}`
-                    : `${formatDeploymentDate(deployment.started_at)} – ${formatDeploymentDate(deployment.ended_at)}`;
-                return `<option value="${Number(deployment.id)}" ${Number(deployment.id) === Number(selectedDeploymentId) ? 'selected' : ''}>${state} · ${period}</option>`;
-            }).join('')}
+            const state = deployment.active ? 'Actual' : 'Finalizada';
+            const period = deployment.active
+                ? `desde ${formatDeploymentDate(deployment.started_at)}`
+                : `${formatDeploymentDate(deployment.started_at)} – ${formatDeploymentDate(deployment.ended_at)}`;
+            return `<option value="${Number(deployment.id)}" ${Number(deployment.id) === Number(selectedDeploymentId) ? 'selected' : ''}>${state} · ${period}</option>`;
+        }).join('')}
         `;
         deploymentSelect.disabled = locationDeployments.length === 0;
     }
@@ -400,8 +400,8 @@ async function openPhysicalLocationDialog(options = {}) {
                     cambio a ${escapeHtml(openCommand.target_site_name)}.
                     Punto: ${Number(openCommand.target_site_lat).toFixed(6)}, ${Number(openCommand.target_site_lon).toFixed(6)}.
                     ${openCommand.status === 'pending'
-                        ? 'La Raspberry todavía no ha recogido la orden.'
-                        : 'La Raspberry ya la recibió y está terminando de aplicarla.'}
+                ? 'La Raspberry todavía no ha recogido la orden.'
+                : 'La Raspberry ya la recibió y está terminando de aplicarla.'}
                 </div>`
             : latestCommand
                 ? `<div class="correction-empty-suggestion mb-3">Última orden: ${escapeHtml(locationCommandStatusLabel(latestCommand.status))} · ${escapeHtml(latestCommand.target_site_name)}</div>`
@@ -1284,7 +1284,7 @@ function attachLiveSynchronization(audio) {
         if (document.visibilityState !== 'visible' || audio.paused) return;
 
         if (liveAudioContext && liveAudioContext.state === 'suspended') {
-            liveAudioContext.resume().catch(() => {});
+            liveAudioContext.resume().catch(() => { });
         }
 
         moveLivePlayerToEdge(audio, true);
@@ -1500,7 +1500,7 @@ async function startLiveSpectrum(audio) {
             if (liveSourceNode) {
                 try {
                     liveSourceNode.disconnect();
-                } catch (_) {}
+                } catch (_) { }
             }
             liveSourceNode = liveAudioContext.createMediaElementSource(audio);
             liveSourceAudio = audio;
@@ -1563,7 +1563,7 @@ function stopLiveSpectrum(release = false) {
         if (liveSourceNode) {
             try {
                 liveSourceNode.disconnect();
-            } catch (_) {}
+            } catch (_) { }
             liveSourceNode = null;
             liveSourceAudio = null;
         }
@@ -1571,7 +1571,7 @@ function stopLiveSpectrum(release = false) {
         if (liveAnalyser) {
             try {
                 liveAnalyser.disconnect();
-            } catch (_) {}
+            } catch (_) { }
             liveAnalyser = null;
         }
 
@@ -1951,8 +1951,8 @@ function renderDetectionAudioReview(detectionId, detection, media) {
             <span class="audio-review-summary-separator" aria-hidden="true">&middot;</span>
             <span>
                 ${hasTiming
-                    ? `Evento <strong>${formatAudioReviewTime(detectionStart)} - ${formatAudioReviewTime(detectionEnd)}</strong>`
-                    : `Contexto <strong>${formatAudioReviewTime(reviewStart)} - ${formatAudioReviewTime(reviewEnd)}</strong>`}
+            ? `Evento <strong>${formatAudioReviewTime(detectionStart)} - ${formatAudioReviewTime(detectionEnd)}</strong>`
+            : `Contexto <strong>${formatAudioReviewTime(reviewStart)} - ${formatAudioReviewTime(reviewEnd)}</strong>`}
             </span>
         </div>
 
@@ -2386,7 +2386,7 @@ function openCorrectionDialog(detectionId, detection, speciesOptions = []) {
     const originalSpecies = detection?.species || "Deteccion seleccionada";
     const safeOptions = [...new Set(speciesOptions)]
         .filter(value => value && value !== originalSpecies)
-        .slice(0, 80);
+        .slice(0, 600);
 
     const dialog = document.createElement("div");
     dialog.id = "correction-dialog";
@@ -2491,10 +2491,13 @@ async function submitCorrectionDialog(detectionId) {
         return;
     }
 
+    // "Ruido ambiente" no es una especie: se guarda como estado noise.
+    const isNoise = /^(noise_)?ruido ambiente$/i.test(correctedSpecies);
+
     try {
         await patchDetectionReview(detectionId, {
-            status: "corrected",
-            corrected_species: correctedSpecies,
+            status: isNoise ? "noise" : "corrected",
+            corrected_species: isNoise ? null : correctedSpecies,
             note: noteInput?.value?.trim() || "",
             reviewer: "dashboard"
         });
@@ -2544,7 +2547,7 @@ async function renderHistoryView(container) {
             let icon = '<i class="bi bi-music-note-beamed text-success"></i>';
             if (d.species.includes("Human") || d.species.includes("Motor") || d.species.includes("Noise"))
                 icon = '<i class="bi bi-boombox text-warning"></i>';
-                return `
+            return `
                 <tr>
                     <td class="text-white-50 small">${d.id}</td>
                     <td>
@@ -2632,7 +2635,7 @@ async function renderHistoryView(container) {
             syncMoreButton();
         });
         syncMoreButton();
-        } catch (e) {
+    } catch (e) {
         container.innerHTML = `<div class="alert alert-danger">Error: ${e.message}</div>`;
     }
 }
@@ -3479,7 +3482,7 @@ function renderAllSpeciesPanel(allEntries, hasMoreSpecies) {
                 </span>
             </div>
         `;
-            }).join('')}
+    }).join('')}
         </div>
     `;
     if (speciesChartExpanded) panel.scrollTop = previousScrollTop;
