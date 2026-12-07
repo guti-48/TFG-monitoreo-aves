@@ -45,3 +45,4 @@ graphify-out/
 stream-private/
 *.before-independent
 .claude/.gradle/
+/.DS_Store
