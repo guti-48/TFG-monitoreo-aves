@@ -925,11 +925,14 @@ function renderLiveStreamView(container) {
                         <figure class="live-visual-column">
                             <div class="live-spectrum-panel">
                                 <div class="live-spectrum-head">
-                                    <h2>Espectro en directo</h2>
+                                    <h2>Espectrograma en directo</h2>
+                                    <label class="live-gain" for="live-spectrum-gain">Ganancia
+                                        <input id="live-spectrum-gain" type="range" min="0" max="100" value="60" oninput="updateLiveSpectrumGain()">
+                                    </label>
                                     <small id="live-spectrum-state">Esperando audio</small>
                                 </div>
-                                <canvas id="live-spectrum-canvas" width="900" height="300" role="img" aria-label="Evolución visual de las frecuencias del audio recibido"></canvas>
-                                <div class="live-spectrum-caption"><span>Historial visual</span><span>Sonido más reciente →</span></div>
+                                <canvas id="live-spectrum-canvas" width="1200" height="400" role="img" aria-label="Evolución visual de las frecuencias del audio recibido"></canvas>
+                                <div class="live-spectrum-caption"><span>0 a 12 kHz, graves abajo</span><span>Sonido más reciente a la derecha</span></div>
                             </div>
                             <figcaption>La visualización se genera con el audio recibido en este navegador. No identifica especies.</figcaption>
                         </figure>
@@ -1455,6 +1458,16 @@ async function initLiveStreamPlayer(autoplay = false) {
     setLiveStreamMessage('Este navegador no soporta HLS integrado.', true);
 }
 
+// Ganancia del espectrograma: cuanto mas alta, menor el techo de dB y mas se ve el sonido flojo.
+function liveSpectrumMaxDb() {
+    const gain = Number(document.getElementById('live-spectrum-gain')?.value ?? 60);
+    return -20 - gain * 0.6;
+}
+
+function updateLiveSpectrumGain() {
+    if (liveAnalyser) liveAnalyser.maxDecibels = liveSpectrumMaxDb();
+}
+
 function setLiveSpectrumState(text) {
     const el = document.getElementById('live-spectrum-state');
     if (el) el.textContent = text;
@@ -1491,8 +1504,10 @@ async function startLiveSpectrum(audio) {
 
         if (!liveAnalyser) {
             liveAnalyser = liveAudioContext.createAnalyser();
-            liveAnalyser.fftSize = 2048;
-            liveAnalyser.smoothingTimeConstant = 0.72;
+            liveAnalyser.fftSize = 4096;
+            liveAnalyser.smoothingTimeConstant = 0.5;
+            liveAnalyser.minDecibels = -100;
+            liveAnalyser.maxDecibels = liveSpectrumMaxDb();
             liveSpectrumData = new Uint8Array(liveAnalyser.frequencyBinCount);
         }
 
@@ -1522,33 +1537,53 @@ async function startLiveSpectrum(audio) {
     }
 }
 
+// Paleta tipo magma (fondo violeta oscuro -> rojo -> amarillo), como los espectrogramas de BirdNET-Pi.
+const LIVE_SPECTRUM_STOPS = [
+    [0.00, [18, 4, 38]], [0.30, [75, 15, 100]], [0.55, [170, 40, 100]],
+    [0.78, [235, 90, 45]], [1.00, [252, 225, 120]]
+];
+const LIVE_SPECTRUM_MAX_HZ = 12000;
+const LIVE_SPECTRUM_PALETTE = Array.from({ length: 256 }, (_, i) => {
+    const t = i / 255;
+    const k = LIVE_SPECTRUM_STOPS.findIndex(stop => stop[0] >= t) || 1;
+    const [t0, c0] = LIVE_SPECTRUM_STOPS[Math.max(k - 1, 0)];
+    const [t1, c1] = LIVE_SPECTRUM_STOPS[Math.max(k, 1)];
+    const f = t1 === t0 ? 0 : (t - t0) / (t1 - t0);
+    return c0.map((v, j) => Math.round(v + (c1[j] - v) * f));
+});
+
 function drawLiveSpectrum(canvas) {
     if (!liveAnalyser || !liveSpectrumData || !canvas) return;
 
     const ctx = canvas.getContext('2d');
     const width = canvas.width;
     const height = canvas.height;
+    const step = 2;
 
     liveAnalyser.getByteFrequencyData(liveSpectrumData);
 
-    ctx.drawImage(canvas, 1, 0, width - 1, height, 0, 0, width - 1, height);
-    ctx.fillStyle = '#f4f6f1';
-    ctx.fillRect(width - 2, 0, 2, height);
+    // Desplaza el historial a la izquierda y pinta la columna nueva a la derecha.
+    ctx.drawImage(canvas, step, 0, width - step, height, 0, 0, width - step, height);
+    const column = ctx.createImageData(step, height);
+    const nyquist = liveAudioContext.sampleRate / 2;
+    const maxBin = Math.min(
+        liveSpectrumData.length - 1,
+        Math.floor((LIVE_SPECTRUM_MAX_HZ / nyquist) * liveSpectrumData.length)
+    );
 
     for (let y = 0; y < height; y++) {
-        const normalized = 1 - (y / height);
-        const index = Math.min(
-            liveSpectrumData.length - 1,
-            Math.floor(normalized * normalized * liveSpectrumData.length)
-        );
-        const value = liveSpectrumData[index] / 255;
-        const hue = 135 + (value * 70);
-        const saturation = 24 + (value * 42);
-        const lightness = 91 - (value * 52);
-
-        ctx.fillStyle = `hsl(${hue}, ${saturation}%, ${lightness}%)`;
-        ctx.fillRect(width - 2, y, 2, 1);
+        // Abajo las frecuencias graves, arriba las agudas (hasta 12 kHz).
+        const bin = Math.floor((1 - y / height) * maxBin);
+        const [r, g, b] = LIVE_SPECTRUM_PALETTE[liveSpectrumData[bin]];
+        for (let x = 0; x < step; x++) {
+            const i = (y * step + x) * 4;
+            column.data[i] = r;
+            column.data[i + 1] = g;
+            column.data[i + 2] = b;
+            column.data[i + 3] = 255;
+        }
     }
+    ctx.putImageData(column, width - step, 0);
 
     liveSpectrumFrame = requestAnimationFrame(() => drawLiveSpectrum(canvas));
 }
