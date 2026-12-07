@@ -1,6 +1,4 @@
-import os
-import sys
-import time
+import os, sys, time, subprocess
 from datetime import datetime
 from .audio_processing import (
     analizarCalidadAudio,
@@ -49,6 +47,86 @@ from .node_sync import (
 def get_brain(lat=None, lon=None):
     return BirdAnalyzer(lat=lat, lon=lon)
 
+SERVICIO_STREAM = os.getenv("BIRDMONITOR_STREAM_SERVICE", "birdstream.service")
+VENTANA_DIRECTO = 3 #segundos que birdnet analiza una vez
+
+def stream_activo():
+    """dara True si la escucha en directo esta activa"""
+    try:
+        return subprocess.run(
+            ["/usr/bin/systemctl", "is-active", "--quiet", SERVICIO_STREAM],
+            timeout=10,
+        ).returncode==0
+    except Exception as e:
+        return False
+
+def filtrarDetecciones(res, rms_amplitude, marcar_ruido=True):
+    """aplica los umbrales y devuelve una detección por fuente (la de mayor confianza)."""
+    detecciones_unicas = {}
+
+    for r in res or []:
+        especie   = r['species']
+        confianza = r['confidence']
+
+        es_humano = "Human" in especie
+        es_motor  = "Motor" in especie or "Noise" in especie
+        es_ruido  = es_humano or es_motor
+
+        if es_humano:
+            valido = confianza >= UMBRAL_HUMANOS
+        elif es_motor:
+            valido = confianza >= UMBRAL_MOTORES
+        else:
+            valido = confianza >= UMBRAL_AVES
+
+        if valido and (especie not in detecciones_unicas
+                       or confianza > detecciones_unicas[especie]['confidence']):
+            detecciones_unicas[especie] = r
+
+    if detecciones_unicas:
+        print(f"Captadas {len(detecciones_unicas)} fuentes sonoras.")
+    elif marcar_ruido and rms_amplitude > UMBRAL_RUIDO_ALTO:
+        print("Mucho ruido, sin clasificación clara. Marcando como Ruido Ambiente.")
+        detecciones_unicas['Noise_Ambiente'] = {
+            'species':    'Noise_Ruido Ambiente',
+            'confidence': 1.0
+        }
+    return detecciones_unicas
+
+def modoDirecto(brain, device_index):
+    """mientras haya escucha en directo, analiza ventan ade 3s y guarda lo que detecte"""
+    print("Modo directo activado: se analizará audio en tiempo real.")
+    while stream_activo():
+        try:
+            inicio = datetime.now()
+            audio_data = grabacionAudio(VENTANA_DIRECTO, SAMPLE_RATE, device_index)
+            rms_amplitude = analizarCalidadAudio(audio_data, SAMPLE_RATE)["rms"]
+            filename = f"live_{inicio.strftime('%Y-%m-%d_%H-%M-%S')}"
+            audio_path = guardoWAV(audio_data, SAMPLE_RATE, f"{filename}.wav")
+            detecciones = filtrarDetecciones(brain.predict(audio_path), rms_amplitude, marcar_ruido=False)
+
+            if not detecciones:
+                os.remove(audio_path)
+                continue
+
+            generacionEspectograma(audio_path, filename)
+            for datos in detecciones.values():
+                print(f" -> [directo] {datos['species']} ({datos['confidence']*100:.1f}%)")
+                enviarDatosServidor(
+                    species=datos['species'],
+                    confidence=datos['confidence'],
+                    filename=f"{filename}.wav",
+                    timestamp_str=inicio.isoformat(),
+                    amplitude=rms_amplitude,
+                    audio_start_seconds=datos.get('time_start'),
+                    audio_end_seconds=datos.get('time_end'),
+                )
+        except Exception as e:
+            print(f"Error en modo directo (se reintenta): {e}")
+            time.sleep(1)
+
+    print("Modo directo terminado: se vueleve al ciclo de analisis normal.")
+
 def esperarSiguienteCiclo(inicio_ciclo):
     """Espera hasta completar el intervalo configurado del ciclo."""
     tiempo_usado = time.time() - inicio_ciclo
@@ -59,7 +137,9 @@ def esperarSiguienteCiclo(inicio_ciclo):
             f"Ciclo completado en {tiempo_usado:.1f}s. "
             f"Esperando {tiempo_espera:.1f}s hasta el siguiente ciclo...\n"
         )
-        time.sleep(tiempo_espera)
+        fin = time.time() + tiempo_espera
+        while time.time() < fin and not stream_activo():
+            time.sleep(2)
     else:
         print(
             f"Aviso: el ciclo tardó {tiempo_usado:.1f}s (>{INTERVALO}s). "
@@ -109,6 +189,10 @@ def main():
                 print(f"Fallo critico de persistencia: {exc}")
                 raise SystemExit(76) from exc
 
+            if stream_activo():
+                modoDirecto(brain, device_index)
+                continue
+
             #Marcamos el inicio del ciclo
             inicio_ciclo = time.time()
 
@@ -154,44 +238,7 @@ def main():
                 print("Analizando especies de aves y ruidos...")
                 res = brain.predict(audio_path)
 
-                detecciones_unicas = {}
-
-                if res:
-                    for r in res:
-                        especie   = r['species']
-                        confianza = r['confidence']
-
-                        es_humano = "Human" in especie
-                        es_motor  = "Motor" in especie or "Noise" in especie
-                        es_ruido  = es_humano or es_motor
-
-                        if es_humano and confianza >= UMBRAL_HUMANOS:
-                            if especie not in detecciones_unicas or confianza > detecciones_unicas[especie]['confidence']:
-                                detecciones_unicas[especie] = r
-
-                        elif es_motor and confianza >= UMBRAL_MOTORES:
-                            if especie not in detecciones_unicas or confianza > detecciones_unicas[especie]['confidence']:
-                                detecciones_unicas[especie] = r
-
-                        elif not es_ruido and confianza >= UMBRAL_AVES:
-                            if especie not in detecciones_unicas or confianza > detecciones_unicas[especie]['confidence']:
-                                detecciones_unicas[especie] = r
-
-                    if detecciones_unicas:
-                        print(f"Captadas {len(detecciones_unicas)} fuentes sonoras.")
-                    elif rms_amplitude > UMBRAL_RUIDO_ALTO:
-                        print("Mucho ruido, sin clasificación clara. Marcando como Ruido Ambiente.")
-                        detecciones_unicas['Noise_Ambiente'] = {
-                            'species':    'Noise_Ruido Ambiente',
-                            'confidence': 1.0
-                        }
-                else:
-                    if rms_amplitude > UMBRAL_RUIDO_ALTO:
-                        print("Ruido alto detectado. Marcando como Ruido Ambiente.")
-                        detecciones_unicas['Noise_Ambiente'] = {
-                            'species':    'Noise_Ruido Ambiente',
-                            'confidence': 1.0
-                        }
+                detecciones_unicas = filtrarDetecciones(res, rms_amplitude)
 
                 # Enviar resultados
                 if detecciones_unicas:

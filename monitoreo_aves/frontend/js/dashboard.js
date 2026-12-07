@@ -38,6 +38,12 @@ let liveSourceNode = null;
 let liveSourceAudio = null;
 let liveSpectrumFrame = null;
 let liveSpectrumData = null;
+let liveLabelTimer = null;
+let liveLastColumn = 0;
+let liveLabelSeen = null; //ids ya mostrada, si es null aun no se hizo la primer lectura
+let liveLabelRow = 0;
+const LIVE_LABEL_ROWS = 6;
+const LIVE_LABEL_OFFSET_PX = 0;
 const LIVE_HLS_TARGET_SEGMENTS = 3;
 const LIVE_HLS_MAX_SEGMENTS = 6;
 const LIVE_NATIVE_EDGE_MARGIN_SECONDS = 1;
@@ -934,7 +940,8 @@ function renderLiveStreamView(container) {
                                 <canvas id="live-spectrum-canvas" width="1200" height="400" role="img" aria-label="Evolución visual de las frecuencias del audio recibido"></canvas>
                                 <div class="live-spectrum-caption"><span>0 a 12 kHz, graves abajo</span><span>Sonido más reciente a la derecha</span></div>
                             </div>
-                            <figcaption>La visualización se genera con el audio recibido en este navegador. No identifica especies.</figcaption>
+                            <ul id="live-detection-list" class="live-detection-list" aria-live="polite" aria-label="Últimas especies detectadas en directo"></ul>
+                            <figcaption>La visualización se genera con el audio recibido en este navegador. Los nombres vienen del análisis de BirdNET en la Raspberry mientras la escucha está activa.</figcaption>
                         </figure>
                     </div>
                         <details class="live-technical-details">
@@ -1531,6 +1538,9 @@ async function startLiveSpectrum(audio) {
         }
 
         drawLiveSpectrum(canvas);
+        liveLabelSeen = null;
+        clearInterval(liveLabelTimer);
+        liveLabelTimer = setInterval(pollLiveDetections, 2000);
 
     } catch (e) {
         setLiveSpectrumState('Sin visualizacion');
@@ -1560,6 +1570,13 @@ function drawLiveSpectrum(canvas) {
     const height = canvas.height;
     const step = 2;
 
+    // Ritmo fijo (25 columnas/s) para que no dependa de los Hz de la pantalla: cada nombre dura ~24 s.
+    if (performance.now() - liveLastColumn < 40) {
+        liveSpectrumFrame = requestAnimationFrame(() => drawLiveSpectrum(canvas));
+        return;
+    }
+    liveLastColumn = performance.now();
+
     liveAnalyser.getByteFrequencyData(liveSpectrumData);
 
     // Desplaza el historial a la izquierda y pinta la columna nueva a la derecha.
@@ -1588,11 +1605,64 @@ function drawLiveSpectrum(canvas) {
     liveSpectrumFrame = requestAnimationFrame(() => drawLiveSpectrum(canvas));
 }
 
+async function pollLiveDetections() {
+    const canvas = document.getElementById('live-spectrum-canvas');
+    if (!canvas) return;
+
+    try {
+        const response = await fetch(locationAwareUrl(API_URL, { limit: 20 }), { cache: 'no-store' });
+        if (!response.ok) return;
+
+        const detections = await response.json();
+        const live = detections.filter(d => d.filename?.startsWith('live_'));
+
+        if (liveLabelSeen === null) {
+            liveLabelSeen = new Set(live.map(d => d.id));
+            return;
+        }
+        //la API devuelve lo más nuevo primero; se pintan de más antiguo a más nuevo
+        live.filter(d => !liveLabelSeen.has(d.id)).reverse().forEach(d => {
+            liveLabelSeen.add(d.id);
+            drawLiveLabel(canvas, cleanName(d.species));
+            addLiveDetectionRow(d);
+        });
+    } catch (e) {
+        console.warn('No se pudieron pintar las detecciones en directo:', e);
+    }
+}
+
+// Lista fija bajo el espectrograma: la etiqueta se desplaza y desaparece, esto no.
+function addLiveDetectionRow(detection) {
+    const list = document.getElementById('live-detection-list');
+    if (!list) return;
+    const item = document.createElement('li');
+    item.textContent = `${cleanName(detection.species)}, ${Math.round(detection.confidence * 100)}%, ${new Date(detection.timestamp).toLocaleTimeString()}`;
+    list.prepend(item);
+    while (list.children.length > 5) list.lastElementChild.remove();
+}
+
+function drawLiveLabel(canvas, text) {
+    const ctx = canvas.getContext('2d');
+    ctx.font = '600 22px "DM Sans", system-ui, sans-serif';
+
+    const y = 40 + (liveLabelRow++ % LIVE_LABEL_ROWS) * 34;
+    const x = canvas.width - ctx.measureText(text).width - 16 - LIVE_LABEL_OFFSET_PX;
+
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.85)';
+    ctx.shadowBlur = 4;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(text, x, y);
+    ctx.shadowBlur = 0;
+}
+
 function stopLiveSpectrum(release = false) {
     if (liveSpectrumFrame) {
         cancelAnimationFrame(liveSpectrumFrame);
         liveSpectrumFrame = null;
     }
+
+    clearInterval(liveLabelTimer);
+    liveLabelTimer = null;
 
     if (release) {
         if (liveSourceNode) {
