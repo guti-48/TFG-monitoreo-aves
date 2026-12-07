@@ -1,4 +1,6 @@
 import os, sys, time, subprocess
+from collections import deque
+import numpy as np
 from datetime import datetime
 from .audio_processing import (
     analizarCalidadAudio,
@@ -49,6 +51,7 @@ def get_brain(lat=None, lon=None):
 
 SERVICIO_STREAM = os.getenv("BIRDMONITOR_STREAM_SERVICE", "birdstream.service")
 VENTANA_DIRECTO = 3 #segundos que birdnet analiza una vez
+CONTEXTO_DIRECTO = 5 #ventanas previas que se guardan con la deteccion (~15 s) para revisar el espectrograma entero
 
 def stream_activo():
     """dara True si la escucha en directo esta activa"""
@@ -96,6 +99,7 @@ def filtrarDetecciones(res, rms_amplitude, marcar_ruido=True):
 def modoDirecto(brain, device_index):
     """mientras haya escucha en directo, analiza ventan ade 3s y guarda lo que detecte"""
     print("Modo directo activado: se analizará audio en tiempo real.")
+    previas = deque(maxlen=CONTEXTO_DIRECTO)
     while stream_activo():
         try:
             inicio = datetime.now()
@@ -105,10 +109,15 @@ def modoDirecto(brain, device_index):
             audio_path = guardoWAV(audio_data, SAMPLE_RATE, f"{filename}.wav")
             detecciones = filtrarDetecciones(brain.predict(audio_path), rms_amplitude, marcar_ruido=False)
 
+            contexto = np.concatenate(list(previas)) if previas else audio_data[:0]
+            previas.append(audio_data)
             if not detecciones:
                 os.remove(audio_path)
                 continue
 
+            # shortcut: entre ventanas hay el hueco de lo que tarda predict(); si molesta, grabar en un hilo aparte.
+            offset = len(contexto) / SAMPLE_RATE
+            guardoWAV(np.concatenate([contexto, audio_data]), SAMPLE_RATE, f"{filename}.wav")
             generacionEspectograma(audio_path, filename)
             for datos in detecciones.values():
                 print(f" -> [directo] {datos['species']} ({datos['confidence']*100:.1f}%)")
@@ -118,8 +127,8 @@ def modoDirecto(brain, device_index):
                     filename=f"{filename}.wav",
                     timestamp_str=inicio.isoformat(),
                     amplitude=rms_amplitude,
-                    audio_start_seconds=datos.get('time_start'),
-                    audio_end_seconds=datos.get('time_end'),
+                    audio_start_seconds=offset + (datos.get('time_start') or 0),
+                    audio_end_seconds=offset + (datos.get('time_end') or VENTANA_DIRECTO),
                 )
         except Exception as e:
             print(f"Error en modo directo (se reintenta): {e}")
