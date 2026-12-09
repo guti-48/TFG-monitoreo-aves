@@ -913,7 +913,7 @@ function renderLiveStreamView(container) {
                             <button class="btn btn-success" onclick="initLiveStreamPlayer(true)">
                                 <i class="bi bi-headphones me-2"></i>Escuchar en este dispositivo
                             </button>
-                            <button class="btn btn-outline-secondary" onclick="stopLiveStreamPlayer()">
+                            <button class="btn btn-outline-secondary" onclick="setLiveStreamEnabled(false)">
                                 <i class="bi bi-stop-circle me-2"></i>Dejar de escuchar
                             </button>
 
@@ -1201,6 +1201,15 @@ async function setLiveStreamEnabled(enabled) {
     }
 }
 
+function renewLiveStreamLease() {
+    if (lastStreamData?.stream_mode === 'pull') return;
+    fetch(STREAM_CONTROL_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-BirdMonitor-CSRF': '1' },
+        body: JSON.stringify({ node_name: selectedStreamNodeName, stream_enabled: true, stream_path: selectedStreamPath })
+    }).catch(() => { });
+}
+
 function stopLiveStationForAll() {
     const confirmed = window.confirm(
         'Esta acción detendrá la emisión en la Raspberry y desconectará a todos los oyentes. ¿Quieres continuar?'
@@ -1301,8 +1310,11 @@ function attachLiveSynchronization(audio) {
     };
     document.addEventListener('visibilitychange', liveStreamVisibilityHandler);
 
+    let ticks = 0;
     liveStreamSyncTimer = setInterval(() => {
         if (!audio.paused) moveLivePlayerToEdge(audio);
+        // Renueva el alquiler del directo (caduca a los 120 s en el backend si nadie escucha).
+        if (++ticks % 10 === 0) renewLiveStreamLease();
     }, 3000);
 }
 
