@@ -33,6 +33,8 @@ def _read_status_stale_seconds() -> int:
 
 
 STREAM_STATUS_STALE_SECONDS = _read_status_stale_seconds()
+# El directo es un alquiler: el reproductor lo renueva cada 30 s y, si nadie escucha, caduca.
+STREAM_LEASE_SECONDS = 120
 _TRANSIENT_STREAM_FIELDS = {
     "hls_url",
     "page_url",
@@ -281,7 +283,14 @@ def get_stream_control(request: Request, node_name: str = "birdmonitor"):
             state[node_name] = _stream_default_state(node_name)
             _save_stream_state(state)
 
-        return _apply_stream_urls(state[node_name], request)
+        current = state[node_name]
+        lease_age = _status_freshness(current.get("updated_at"))[1]
+        if current.get("stream_enabled") and (lease_age or 0) > STREAM_LEASE_SECONDS:
+            current["stream_enabled"] = False
+            current["updated_at"] = datetime.now(timezone.utc).isoformat()
+            _save_stream_state(state)
+
+        return _apply_stream_urls(current, request)
 
 
 @router.post("/stream/control")

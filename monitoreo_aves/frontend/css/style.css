@@ -2820,3 +2820,17 @@ code {
   outline: 2px solid var(--green);
   outline-offset: 2px;
 }
+
+.live-detection-list {
+  list-style: none;
+  margin: 12px 0 0;
+  padding: 0;
+  color: var(--text-primary);
+  font-size: .9rem;
+  font-weight: 600;
+}
+
+.live-detection-list li {
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border-subtle);
+}

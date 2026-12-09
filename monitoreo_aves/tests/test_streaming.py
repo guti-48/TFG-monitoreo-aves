@@ -101,7 +101,7 @@ def test_control_streaming_no_presenta_como_activo_un_reporte_antiguo(
                     "actual_running": True,
                     "hls_available": True,
                     "detail": "HLS disponible",
-                    "updated_at": old_status.isoformat(),
+                    "updated_at": datetime.now(timezone.utc).isoformat(),
                     "last_status_at": old_status.isoformat(),
                 }
             }
@@ -132,6 +132,21 @@ def test_control_streaming_no_presenta_como_activo_un_reporte_antiguo(
     assert persisted["birdmonitor"]["hls_available"] is True
     assert "status_stale" not in persisted["birdmonitor"]
     assert "playback_ready" not in persisted["birdmonitor"]
+
+
+def test_control_streaming_caduca_si_nadie_renueva_la_escucha(client, tmp_path, monkeypatch):
+    from backend.app.features.streaming import routes as streaming
+
+    stream_control_file = tmp_path / "stream_control.json"
+    old = (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat()
+    stream_control_file.write_text(json.dumps({"birdmonitor": {
+        "node_name": "birdmonitor", "stream_enabled": True, "updated_at": old,
+    }}), encoding="utf-8")
+    monkeypatch.setattr(streaming, "STREAM_CONTROL_FILE", stream_control_file)
+
+    assert client.get("/stream/control", params={"node_name": "birdmonitor"}).json()["stream_enabled"] is False
+    persisted = json.loads(stream_control_file.read_text(encoding="utf-8"))
+    assert persisted["birdmonitor"]["stream_enabled"] is False
 
 
 def test_control_streaming_distingue_servicio_activo_de_hls_disponible(
