@@ -49,13 +49,26 @@ const LIVE_HLS_MAX_SEGMENTS = 6;
 const LIVE_NATIVE_EDGE_MARGIN_SECONDS = 1;
 
 let currentView = 'dashboard';
-let myChart = null;
 let streamStatusTimer = null;
 let lastStreamData = null;
 let selectedScienceDeviceId = null;
 const detectionCache = new Map();
 const speciesPreviewCache = new Map();
 const speciesChartColorMap = new Map();
+// Etiquetas no-ave de BirdNET V2.4 (labels sci_name == common_name).
+const BIRDNET_NOISE_ES = {
+    'Dog': 'Perro', 'Engine': 'Motor', 'Environmental': 'Ambiental', 'Fireworks': 'Fuegos artificiales',
+    'Gun': 'Disparo', 'Human non-vocal': 'Humano (no vocal)', 'Human vocal': 'Voz humana',
+    'Human whistle': 'Silbido humano', 'Noise': 'Ruido', 'Power tools': 'Herramientas eléctricas', 'Siren': 'Sirena',
+};
+let speciesLang = 'es';
+try { speciesLang = localStorage.getItem('speciesLang') || 'es'; } catch { /* sin almacenamiento: ES por defecto */ }
+let speciesNames = {};
+// Generado de las etiquetas BirdNET V2.4 (en + es): {"nombre inglés": ["científico", "español"]}.
+globalThis.fetch?.(ASSETS_PATH + 'species-names.json')
+    .then(r => r.ok ? r.json() : {})
+    .then(d => { speciesNames = d; if (currentView === 'dashboard') updateDashboard(); })
+    .catch(() => { /* sin traducciones: se muestran los nombres en inglés */ });
 const SPECIES_CHART_INITIAL_LIMIT = 7;
 let latestSpeciesCounts = {};
 let speciesChartExpanded = false;
@@ -595,10 +608,6 @@ function resetLocationScopedState() {
     detectionCache.clear();
     latestSpeciesCounts = {};
     speciesChartExpanded = false;
-    if (myChart) {
-        myChart.destroy();
-        myChart = null;
-    }
     if (dailyChartInst) {
         dailyChartInst.destroy();
         dailyChartInst = null;
@@ -815,6 +824,7 @@ function isSpeciesPreviewCandidate(speciesRawName, label) {
     const excludedNames = new Set(["desconocido", "unknown", "human vocal", "motor", "noise", "ruido"]);
 
     return Boolean(clean)
+        && !isBirdnetNoiseType(speciesRawName || label)
         && !NOISE_MAP[clean]
         && !excludedNames.has(normalized)
         && !normalized.includes("human")
@@ -2661,9 +2671,10 @@ async function renderHistoryView(container) {
             const displayedSpecies = getDisplaySpecies(d);
             const clean = cleanName(displayedSpecies);
             const originalClean = cleanName(d.species);
-            let icon = '<i class="bi bi-music-note-beamed text-success"></i>';
-            if (d.species.includes("Human") || d.species.includes("Motor") || d.species.includes("Noise"))
-                icon = '<i class="bi bi-boombox text-warning"></i>';
+            const sci = scientificName(displayedSpecies);
+            const icon = isNoiseDetection(d)
+                ? '<i class="bi bi-boombox text-warning"></i>'
+                : '<i class="bi bi-music-note-beamed text-success"></i>';
             return `
                 <tr>
                     <td class="text-white-50 small">${d.id}</td>
@@ -2676,6 +2687,7 @@ async function renderHistoryView(container) {
                             <div class="me-2">${icon}</div>
                             <div>
                                 ${renderSpeciesPreviewTrigger(displayedSpecies, clean)}
+                                ${sci ? `<div class="scientific-name small">${escapeHtml(sci)}</div>` : ''}
                                 ${d.review?.status === "corrected" ? `<div class="text-muted small">Original BirdNET: ${originalClean}</div>` : ""}
                                 ${buildLearningSuggestionBadge(d)}
                             </div>
@@ -2774,31 +2786,8 @@ async function updateDashboard() {
         }
         cacheDetections(data);
 
-        const sortedData = data;
-        let totalAmp = 0;
-        sortedData.forEach(d => { totalAmp += (d.amplitude || 0); });
-        let avgAmp = (sortedData.length > 0) ? (totalAmp / sortedData.length) * 500 : 0;
-        if (avgAmp > 100) avgAmp = 100;
-
-        let noiseLabel = "Silencioso", noiseColor = "success", noiseIcon = "bi-tree-fill";
-        if (avgAmp > 10) { noiseLabel = "Moderado"; noiseColor = "warning"; noiseIcon = "bi-people-fill"; }
-        if (avgAmp > 30) { noiseLabel = "Ruidoso"; noiseColor = "danger"; noiseIcon = "bi-speaker-fill"; }
-
-        const noiseEl = document.getElementById('noise-metric');
-        if (noiseEl) {
-            noiseEl.innerText = `${noiseLabel} (Vol: ${avgAmp.toFixed(0)})`;
-            noiseEl.className = `fw-bold mb-0 fs-5 text-${noiseColor}`;
-            document.getElementById('noise-card').className = `kpi-item kpi-item-${noiseColor}`;
-            document.getElementById('noise-icon-box').className = `icon-box bg-${noiseColor}-subtle text-${noiseColor}`;
-            document.getElementById('noise-icon').className = `bi ${noiseIcon} fs-3`;
-        }
-
-        const birdsOnly = sortedData.filter(d => {
-            const displayed = getDisplaySpecies(d).toLowerCase();
-            return !displayed.includes("noise") &&
-                !displayed.includes("ruido") &&
-                !displayed.includes("ambiente");
-        });
+        const birdsOnly = data.filter(d => !isNoiseDetection(d));
+        const noiseCount = data.length - birdsOnly.length;
         safeSetText('total-counter', birdsOnly.length);
 
         if (birdsOnly.length > 0) {
@@ -2809,11 +2798,11 @@ async function updateDashboard() {
                 const species = getDisplaySpecies(d);
                 counts[species] = (counts[species] || 0) + 1;
             });
-            const topSpecies = Object.keys(counts).reduce((a, b) => counts[a] > counts[b] ? a : b);
-            safeSetText('top-species', cleanName(topSpecies));
+            refreshTodaySummary();
             await renderLiveFeedSplit(latestBird);
-            renderTable(birdsOnly.slice(0, 10));
-            updateChart(counts);
+            // Recientes: aves + ruidos que BirdNET tipifica (el "Ruido Ambiente" genérico por RMS inundaría la tabla).
+            renderTable(data.filter(d => !isNoiseDetection(d) || (!d.review?.status && isBirdnetNoiseType(d.species))).slice(0, 10));
+            updateChart(counts, noiseCount);
         } else {
             renderEmptyDashboardState();
         }
@@ -2822,16 +2811,8 @@ async function updateDashboard() {
 
 function renderEmptyDashboardState() {
     safeSetText('total-counter', '0');
-    safeSetText('top-species', '—');
     safeSetText('last-activity', 'Sin actividad');
-    safeSetText('noise-metric', 'Sin detecciones');
-
-    const noiseCard = document.getElementById('noise-card');
-    const noiseIconBox = document.getElementById('noise-icon-box');
-    const noiseIcon = document.getElementById('noise-icon');
-    if (noiseCard) noiseCard.className = 'kpi-item kpi-item-secondary';
-    if (noiseIconBox) noiseIconBox.className = 'icon-box bg-secondary-subtle';
-    if (noiseIcon) noiseIcon.className = 'bi bi-boombox fs-3';
+    refreshTodaySummary();
 
     const feed = document.getElementById('live-feed-container');
     if (feed) {
@@ -2928,10 +2909,13 @@ function getDashboardHTML() {
             <h1>El entorno, a través del sonido</h1>
             <p>${escapeHtml(locationLabel())} · Detecciones y actividad de la estación</p>
         </div>
-        <button class="btn btn-outline-secondary" onclick="switchView('live')"><i class="bi bi-headphones me-2" aria-hidden="true"></i>Escucha en directo</button>
+        <div class="d-flex align-items-center gap-2 flex-wrap">
+            ${speciesLangToggleHTML()}
+            <button class="btn btn-outline-secondary" onclick="switchView('live')"><i class="bi bi-headphones me-2" aria-hidden="true"></i>Escucha en directo</button>
+        </div>
     </header>
     <section class="card kpi-panel mb-4 animate-fade-in">
-        <div class="kpi-grid">
+        <div class="kpi-grid kpi-grid-2">
             <div class="kpi-item kpi-item-success">
                 <div class="kpi-content">
                     <div>
@@ -2941,40 +2925,22 @@ function getDashboardHTML() {
                     <div class="icon-box bg-success-subtle text-success"><i class="bi bi-soundwave fs-3"></i></div>
                 </div>
             </div>
-            <div class="kpi-item kpi-item-earth">
-                <div class="kpi-content">
-                    <div>
-                        <p class="text-muted small text-uppercase mb-1 fw-bold">Especie más detectada</p>
-                        <h4 class="fw-bold mb-0 fs-5 text-truncate" id="top-species">-</h4>
-                    </div>
-                    <div class="icon-box bg-earth-subtle text-earth"><i class="bi bi-trophy-fill fs-3"></i></div>
-                </div>
-            </div>
             <div class="kpi-item kpi-item-info">
                 <div class="kpi-content">
                     <div>
                         <p class="text-muted small text-uppercase mb-1 fw-bold">Última detección</p>
-                        <h4 class="fw-bold mb-0 fs-5" id="last-activity">--:--</h4>
+                        <h3 class="fw-bold mb-0" id="last-activity">--:--</h3>
                     </div>
                     <div class="icon-box bg-info-subtle text-info"><i class="bi bi-clock-history fs-3"></i></div>
-                </div>
-            </div>
-            <div class="kpi-item kpi-item-secondary" id="noise-card">
-                <div class="kpi-content">
-                    <div>
-                        <p class="text-muted small text-uppercase mb-1 fw-bold">Ruido del entorno</p>
-                        <h4 class="fw-bold mb-0 fs-5" id="noise-metric">Calculando...</h4>
-                    </div>
-                    <div class="icon-box bg-secondary-subtle" id="noise-icon-box"><i class="bi bi-boombox fs-3" id="noise-icon"></i></div>
                 </div>
             </div>
         </div>
     </section>
 
 
-    <div class="row g-4 mb-4">
-        <div class="col-lg-7">
-            <div class="card shadow-sm border-0 bg-dark overflow-hidden dashboard-live-card" style="min-height:420px;">
+    <div class="row g-4 mb-4 dashboard-trio">
+        <div class="col-lg-4">
+            <div class="card h-100 shadow-sm border-0 bg-dark overflow-hidden dashboard-live-card">
                 <div class="card-body p-0 d-flex flex-column h-100" id="live-feed-container">
                     <div class="empty-detection-state">
                         <div class="empty-detection-icon"><i class="bi bi-radar"></i></div>
@@ -2984,35 +2950,37 @@ function getDashboardHTML() {
                 </div>
             </div>
         </div>
-        <div class="col-lg-5">
+        <div class="col-lg-4">
+            <div class="card h-100 shadow-sm border-0 today-summary-card">
+                <div class="card-header bg-transparent border-0 py-3 d-flex justify-content-between align-items-baseline gap-2">
+                    <h5 class="fw-bold m-0"><i class="bi bi-journal-text me-2 text-accent"></i>Resumen del día</h5>
+                    <span id="today-summary-meta" class="small text-muted"></span>
+                </div>
+                <div class="card-body today-summary-body" id="today-summary-body" aria-live="polite">
+                    <p class="text-muted small mb-0">Analizando los datos del día…</p>
+                </div>
+            </div>
+        </div>
+        <div class="col-lg-4">
             <div class="card h-100 shadow-sm border-0 chart-card">
                 <div class="card-header bg-transparent border-0 py-3">
-                    <h5 class="fw-bold m-0"><i class="bi bi-pie-chart-fill me-2 text-accent"></i>Distribución de especies</h5>
+                    <h5 class="fw-bold m-0"><i class="bi bi-bar-chart-steps me-2 text-accent"></i>Especies y ruido</h5>
                 </div>
                 <div class="card-body species-chart-body">
-                    <div class="species-chart-canvas-wrap">
-                        <canvas id="speciesChart" aria-label="Distribución de detecciones por especie"></canvas>
-                    </div>
+                    <ol id="species-ranking" class="species-ranking" aria-label="Detecciones por especie y ruido"></ol>
                     <div class="species-chart-actions">
                         <button
                             id="species-chart-toggle"
                             type="button"
                             class="species-chart-toggle"
                             onclick="toggleSpeciesChartDetails()"
-                            aria-controls="species-chart-all-panel"
+                            aria-controls="species-ranking"
                             aria-expanded="false"
                             hidden
                         >
                             <span>Mostrar más</span>
                             <i class="bi bi-chevron-down" aria-hidden="true"></i>
                         </button>
-                    </div>
-                    <div
-                        id="species-chart-all-panel"
-                        class="species-chart-all-panel"
-                        aria-live="polite"
-                        hidden
-                    >
                     </div>
                 </div>
             </div>
@@ -3086,6 +3054,7 @@ async function downloadCSV() {
                 dateObj.toLocaleTimeString(),
                 row.timestamp,
                 cleanName(row.species),
+                scientificName(row.species),
                 row.confidence,
                 row.amplitude ?? '',
                 row.device_name || row.device_id || '',
@@ -3098,7 +3067,7 @@ async function downloadCSV() {
 
         downloadTableCSV(
             `birdmonitor_detecciones_${locationFileToken()}_${new Date().toISOString().slice(0, 10)}.csv`,
-            ['ID', 'Fecha', 'Hora', 'Timestamp_ISO', 'Especie', 'Confianza', 'Amplitud_RMS', 'Nodo_o_Device_ID', 'Ubicacion', 'Codigo_Sitio', 'ID_Campana', 'Archivo_WAV'],
+            ['ID', 'Fecha', 'Hora', 'Timestamp_ISO', 'Especie', 'Nombre_Cientifico', 'Confianza', 'Amplitud_RMS', 'Nodo_o_Device_ID', 'Ubicacion', 'Codigo_Sitio', 'ID_Campana', 'Archivo_WAV'],
             rows
         );
     } catch (e) { alert("Error exportando"); }
@@ -3181,6 +3150,7 @@ function getSpeciesWikiTitle(speciesRawName) {
 
 async function getSpeciesImageUrl(speciesRawName) {
     const clean = getSpeciesWikiTitle(speciesRawName);
+    if (isBirdnetNoiseType(speciesRawName)) return ASSETS_PATH + 'noise-placeholder.svg';
     if (NOISE_MAP[clean] || clean.includes("Human") || clean.includes("Motor") || clean.includes("Noise")) {
         if (clean.includes("Human")) return ASSETS_PATH + 'noise-placeholder.svg';
         if (clean.includes("Motor") || clean.includes("Ruido") || clean.includes("Noise")) return ASSETS_PATH + 'noise-placeholder.svg';
@@ -3358,6 +3328,54 @@ window.addEventListener('resize', () => {
     }
 });
 
+// El backend recalcula el resumen por tramos de 6 h; aquí solo se pide al cambiar de tramo, alcance o idioma.
+async function refreshTodaySummary() {
+    const body = document.getElementById('today-summary-body');
+    if (!body) return;
+    const key = [locationScopeKey(), speciesLang, new Date().toDateString(), Math.floor(new Date().getHours() / 6)].join('|');
+    if (body.$key === key) return;
+    body.$key = key;
+    try {
+        const response = await fetch(locationAwareUrl('/analytics/today-summary', { lang: speciesLang }), { cache: 'no-store' });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const data = await response.json();
+        if (body.$key !== key) return;
+        renderTodaySummary(data);
+    } catch (error) {
+        body.$key = null;
+        body.innerHTML = '<p class="text-muted small mb-0">No se pudo generar el resumen. Se reintentará automáticamente.</p>';
+    }
+}
+
+function renderTodaySummary(data) {
+    const body = document.getElementById('today-summary-body');
+    const meta = document.getElementById('today-summary-meta');
+    if (!body) return;
+    if (!data.available) {
+        body.innerHTML = `<p class="text-muted small mb-0">${escapeHtml(data.reason || 'Sin datos para resumir.')}</p>`;
+        if (meta) meta.textContent = '';
+        return;
+    }
+    const day = new Date(`${data.date}T00:00:00`).toLocaleDateString('es-ES', { day: 'numeric', month: 'short' });
+    const updated = new Date(data.generated_at).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' });
+    if (meta) meta.textContent = data.is_today ? `Hoy · ${updated}` : `${day} · último día con aves`;
+    const stat = (value, label) => `<div class="today-stat"><strong>${value}</strong><span>${label}</span></div>`;
+    body.innerHTML = `
+        <div class="today-stats">
+            ${stat(data.stats.birds, 'aves')}
+            ${stat(data.stats.species, 'especies')}
+            ${stat(data.stats.noise, 'ruidos')}
+        </div>
+        <ul class="today-points">
+            ${data.points.map(point => `
+                <li><i class="bi ${escapeHtml(point.icon)}" aria-hidden="true"></i><span>${escapeHtml(point.text)}</span></li>`).join('')}
+        </ul>
+        <div class="today-disclaimer" role="note">
+            <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
+            <span><strong>Análisis automático.</strong> Puede contener errores de identificación o de interpretación; se recomienda que una persona lo supervise y apruebe antes de usar sus conclusiones. Se actualiza cada 6 horas.</span>
+        </div>`;
+}
+
 async function renderLiveFeedSplit(d) {
     const container = document.getElementById('live-feed-container');
     if (!container) return;
@@ -3377,7 +3395,8 @@ async function renderLiveFeedSplit(d) {
             </div>
             <div class="split-info">
                 <h6 class="text-muted text-uppercase fw-bold mb-1">Detección en vivo - ${timeStr}</h6>
-                <h2 class="display-6 fw-bold text-white mb-3 text-truncate" title="${species}">${species}</h2>
+                <h2 class="display-6 fw-bold text-white mb-1 text-truncate" title="${escapeHtml(species)}">${escapeHtml(species)}</h2>
+                <p class="scientific-name mb-3">${escapeHtml(scientificName(displayedSpecies))}</p>
                 <div class="d-flex align-items-center mb-4 w-100">
                     <span class="badge bg-success me-3 fs-6 px-3 py-2">${percent}% Confianza</span>
                     <div class="progress w-100" style="height:12px;background-color:rgba(255,255,255,0.2);">
@@ -3409,11 +3428,13 @@ function renderTable(data) {
         const clean = cleanName(displayedSpecies);
         const originalClean = cleanName(d.species);
 
-        let icon = '<i class="bi bi-feather text-success me-2"></i>';
-
-        if (NOISE_MAP[clean] || d.species.includes("Human") || d.species.includes("Motor")) {
-            icon = '<i class="bi bi-boombox text-muted me-2"></i>';
-        }
+        const noise = isNoiseDetection(d);
+        const icon = noise
+            ? '<i class="bi bi-boombox text-muted me-2"></i>'
+            : '<i class="bi bi-feather text-success me-2"></i>';
+        const subtitle = noise
+            ? `<div class="text-muted small">Ruido · BirdNET</div>`
+            : `<div class="scientific-name small">${escapeHtml(scientificName(displayedSpecies))}</div>`;
 
         tbody.innerHTML += `
             <tr>
@@ -3426,6 +3447,7 @@ function renderTable(data) {
                         ${icon}
                         <div>
                             ${renderSpeciesPreviewTrigger(displayedSpecies, clean)}
+                            ${subtitle}
                             ${d.review?.status === "corrected" ? `<div class="text-muted small">Original: ${originalClean}</div>` : ""}
                             ${buildLearningSuggestionBadge(d)}
                         </div>
@@ -3463,146 +3485,58 @@ function sortedSpeciesEntries(counts) {
 
 const OTHER_SPECIES_KEY = 'Otras especies';
 
-// En movil el donut muestra las principales y agrupa el resto; el panel "Mostrar mas" sigue listando todas.
-// shortcut: se decide al actualizar el grafico; al girar el movil se reagrupa en la siguiente actualizacion.
-function speciesChartEntries(allEntries) {
-    // Mismo criterio que mobile.css: movil en vertical o en horizontal.
-    const compact = window.matchMedia('(max-width: 767.98px), (orientation: landscape) and (max-height: 500px)').matches;
-    if (!compact || allEntries.length <= SPECIES_CHART_INITIAL_LIMIT + 1) return allEntries;
-    const rest = allEntries.slice(SPECIES_CHART_INITIAL_LIMIT).reduce((sum, [, count]) => sum + count, 0);
-    return [...allEntries.slice(0, SPECIES_CHART_INITIAL_LIMIT), [OTHER_SPECIES_KEY, rest]];
+let latestNoiseCount = 0;
+let speciesRankingSignature = '';
+
+function speciesRankRow(label, count, maxCount, total, color, sci = '', extraClass = '') {
+    const percentage = total > 0 ? ((count / total) * 100).toFixed(1) : '0.0';
+    const width = maxCount > 0 ? Math.max(2, (count / maxCount) * 100) : 0;
+    return `
+        <li class="species-rank-row ${extraClass}" style="--species-color:${color}">
+            <div class="species-rank-head">
+                <span class="species-rank-name">${extraClass === 'is-noise' ? '<i class="bi bi-boombox" aria-hidden="true"></i>' : ''}${escapeHtml(label)}</span>
+                <span class="species-rank-value"><strong>${count}</strong> · ${percentage}%</span>
+            </div>
+            ${sci ? `<div class="species-rank-sci scientific-name">${escapeHtml(sci)}</div>` : ''}
+            <div class="species-rank-bar" aria-hidden="true"><span style="width:${width.toFixed(1)}%"></span></div>
+        </li>`;
 }
 
-function updateChart(counts) {
-    const canvas = document.getElementById('speciesChart');
-    if (!canvas) return;
+// Ranking de especies + ruido. Solo reescribe el DOM si cambian datos, idioma o desplegado.
+function updateChart(counts, noiseCount = 0) {
+    const list = document.getElementById('species-ranking');
+    const toggle = document.getElementById('species-chart-toggle');
+    if (!list || !toggle) return;
 
     latestSpeciesCounts = { ...counts };
-    // Solo se recrea al cambiar de vista/canvas, nunca por el sondeo periódico.
-    if (myChart && myChart.canvas !== canvas) {
-        myChart.destroy();
-        myChart = null;
-    }
+    latestNoiseCount = noiseCount;
     const allEntries = sortedSpeciesEntries(counts);
-    const chartEntries = speciesChartEntries(allEntries);
-    const signature = JSON.stringify(chartEntries);
-    const legendPosition = window.innerWidth <= 576 ? 'bottom' : 'right';
-    if (myChart && myChart.$speciesSignature === signature) {
-        if (myChart.options.plugins.legend.position !== legendPosition) {
-            myChart.options.plugins.legend.position = legendPosition;
-            myChart.update('none');
-        }
-        return;
-    }
-    const hasMoreSpecies = allEntries.length > SPECIES_CHART_INITIAL_LIMIT;
+    const hasMoreSpecies = allEntries.length > SPECIES_CHART_INITIAL_LIMIT + 1;
     if (!hasMoreSpecies) speciesChartExpanded = false;
-    const labels = chartEntries.map(([species]) => cleanName(species));
-    const values = chartEntries.map(([, count]) => count);
-    const colors = chartEntries.map(([species]) => getSpeciesChartColor(species));
 
-    if (myChart) {
-        // Chart.js guarda la visibilidad por índice; conservarla por especie
-        // evita ocultar otra ave si cambia el orden de los recuentos.
-        const visibility = new Map(myChart.$speciesKeys.map(
-            (species, index) => [species, myChart.getDataVisibility(index)]
-        ));
-        myChart.data.labels = labels;
-        myChart.data.datasets[0].data = values;
-        myChart.data.datasets[0].backgroundColor = colors;
-        chartEntries.forEach(([species], index) => {
-            if (myChart.getDataVisibility(index) !== (visibility.get(species) ?? true)) {
-                myChart.toggleDataVisibility(index);
-            }
-        });
-        myChart.options.plugins.legend.position = legendPosition;
-        myChart.update('none');
-    } else {
-        myChart = createSpeciesChart(canvas, labels, values, colors, legendPosition);
+    const signature = JSON.stringify([speciesLang, Object.keys(speciesNames).length > 0, speciesChartExpanded, allEntries, noiseCount]);
+    if (list.$signature === signature) return;
+    list.$signature = signature;
+
+    const shown = speciesChartExpanded || !hasMoreSpecies
+        ? allEntries
+        : allEntries.slice(0, SPECIES_CHART_INITIAL_LIMIT);
+    const otherCount = allEntries.slice(shown.length).reduce((sum, [, count]) => sum + count, 0);
+    const total = allEntries.reduce((sum, [, count]) => sum + count, 0) + noiseCount;
+    const maxCount = Math.max(noiseCount, ...allEntries.map(([, count]) => count), 0);
+
+    const rows = shown.map(([species, count]) =>
+        speciesRankRow(cleanName(species), count, maxCount, total, getSpeciesChartColor(species), scientificName(species)));
+    if (otherCount > 0) {
+        rows.push(speciesRankRow(speciesLang === 'es' ? OTHER_SPECIES_KEY : 'Other species',
+            otherCount, maxCount, total, getSpeciesChartColor(OTHER_SPECIES_KEY), '', 'is-other'));
     }
-    myChart.$speciesSignature = signature;
-    myChart.$speciesKeys = chartEntries.map(([species]) => species);
-
-    renderAllSpeciesPanel(allEntries, hasMoreSpecies);
-}
-
-function createSpeciesChart(canvas, labels, values, colors, legendPosition) {
-    return new Chart(canvas.getContext('2d'), {
-        type: 'doughnut',
-        data: { labels, datasets: [{ data: values, backgroundColor: colors, borderWidth: 0 }] },
-        options: {
-            responsive: true,
-            maintainAspectRatio: false,
-            animation: false,
-            cutout: '62%',
-            plugins: {
-                legend: {
-                    display: true,
-                    position: legendPosition,
-                    labels: {
-                        color: '#5f6f65',
-                        boxWidth: 32,
-                        boxHeight: 12,
-                        padding: 14,
-                        filter(legendItem) {
-                            return legendItem.index < SPECIES_CHART_INITIAL_LIMIT
-                                || legendItem.text === OTHER_SPECIES_KEY;
-                        }
-                    }
-                },
-                tooltip: {
-                    callbacks: {
-                        label(context) {
-                            const allDetectionsTotal = context.chart.data.datasets[0].data
-                                .reduce((sum, count) => sum + count, 0);
-                            const percentage = allDetectionsTotal > 0
-                                ? ((context.parsed / allDetectionsTotal) * 100).toFixed(1)
-                                : '0.0';
-                            return `${context.label}: ${context.parsed} (${percentage}%)`;
-                        }
-                    }
-                }
-            }
-        }
-    });
-}
-
-function renderAllSpeciesPanel(allEntries, hasMoreSpecies) {
-    const panel = document.getElementById('species-chart-all-panel');
-    const toggle = document.getElementById('species-chart-toggle');
-    if (!panel || !toggle) return;
-
-    const previousScrollTop = panel.scrollTop;
-    const totalDetections = allEntries.reduce((sum, [, count]) => sum + count, 0);
-    panel.hidden = !hasMoreSpecies || !speciesChartExpanded;
-    panel.innerHTML = `
-        <div class="species-chart-all-heading">
-            <strong>Todas las especies</strong>
-            <span>${allEntries.length} registradas</span>
-        </div>
-        <div class="species-chart-all-grid">
-            ${allEntries.map(([species, count]) => {
-        const cleanSpecies = cleanName(species);
-        const percentage = totalDetections > 0
-            ? ((count / totalDetections) * 100).toFixed(1)
-            : '0.0';
-
-        return `
-            <div class="species-chart-all-item" title="${escapeHtml(cleanSpecies)}">
-                <span
-                    class="species-chart-all-swatch"
-                    style="--species-color:${getSpeciesChartColor(species)}"
-                    aria-hidden="true"
-                ></span>
-                <span class="species-chart-all-name">${escapeHtml(cleanSpecies)}</span>
-                <span class="species-chart-all-value">
-                    <strong>${count}</strong> · ${percentage}%
-                </span>
-            </div>
-        `;
-    }).join('')}
-        </div>
-    `;
-    if (speciesChartExpanded) panel.scrollTop = previousScrollTop;
+    if (noiseCount > 0) {
+        rows.push(speciesRankRow(speciesLang === 'es' ? 'Ruido' : 'Noise',
+            noiseCount, maxCount, total, '#8a7f72', '', 'is-noise'));
+    }
+    list.classList.toggle('is-expanded', speciesChartExpanded);
+    list.innerHTML = rows.join('') || '<li class="species-rank-empty text-muted small">Sin detecciones todavía.</li>';
 
     toggle.hidden = !hasMoreSpecies;
     toggle.setAttribute('aria-expanded', String(speciesChartExpanded));
@@ -3613,8 +3547,7 @@ function renderAllSpeciesPanel(allEntries, hasMoreSpecies) {
 
 function toggleSpeciesChartDetails() {
     speciesChartExpanded = !speciesChartExpanded;
-    const entries = sortedSpeciesEntries(latestSpeciesCounts);
-    renderAllSpeciesPanel(entries, entries.length > SPECIES_CHART_INITIAL_LIMIT);
+    updateChart(latestSpeciesCounts, latestNoiseCount);
 }
 
 function getSpeciesChartColor(species) {
@@ -3633,7 +3566,30 @@ function getSpeciesChartColor(species) {
 }
 
 function safeSetText(id, text) { const el = document.getElementById(id); if (el) el.innerText = text; }
-function cleanName(name) { if (!name) return "Desconocido"; let cleaned = name.split('_')[1] || name; return cleaned.charAt(0).toUpperCase() + cleaned.slice(1); }
+function baseSpeciesName(name) { if (!name) return "Desconocido"; let cleaned = name.split('_')[1] || name; return cleaned.charAt(0).toUpperCase() + cleaned.slice(1); }
+// Solo traduce el nombre mostrado; las claves (BD, Wikipedia, revisiones) siguen en inglés.
+function cleanName(name) {
+    const base = baseSpeciesName(name);
+    if (speciesLang !== 'es') return base;
+    return speciesNames[base]?.[1] || BIRDNET_NOISE_ES[base] || base;
+}
+function scientificName(name) { return speciesNames[baseSpeciesName(name)]?.[0] || ''; }
+function isBirdnetNoiseType(name) { return Boolean(BIRDNET_NOISE_ES[baseSpeciesName(name)]); }
+function isNoiseDetection(detection) {
+    const raw = getDisplaySpecies(detection);
+    return detection.review?.status === 'noise' || raw.startsWith('Noise_') || isBirdnetNoiseType(raw);
+}
+function setSpeciesLang(lang) {
+    speciesLang = lang;
+    try { localStorage.setItem('speciesLang', lang); } catch { /* solo esta sesión */ }
+    document.querySelectorAll('[data-species-lang]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.speciesLang === lang)));
+    if (currentView === 'dashboard') updateDashboard();
+}
+function speciesLangToggleHTML() {
+    return `<div class="btn-group species-lang-toggle" role="group" aria-label="Idioma de los nombres de especie">
+        ${['es', 'en'].map(l => `<button type="button" class="btn btn-outline-secondary" data-species-lang="${l}" aria-pressed="${speciesLang === l}" onclick="setSpeciesLang('${l}')">${l.toUpperCase()}</button>`).join('')}
+    </div>`;
+}
 
 
 // TOOLTIP CUSTOM — se monta una sola vez en el body

@@ -24,12 +24,12 @@ from ...domain import models
 try:
     from backend.analisisCientifico import (
         DETECCIONES_MINIMAS_SEMANA, ESTADOS_DECIDIDOS, ETIQUETAS_CONFIANZA, FILTRO_RUIDO,
-        LIMITES_CONFIANZA, MIN_REVISIONES_ESPECIES, _wilson,
+        LIMITES_CONFIANZA, MIN_REVISIONES_ESPECIES, _wilson, nombre_cientifico as _scientific_name,
     )
 except ModuleNotFoundError:
     from analisisCientifico import (
         DETECCIONES_MINIMAS_SEMANA, ESTADOS_DECIDIDOS, ETIQUETAS_CONFIANZA, FILTRO_RUIDO,
-        LIMITES_CONFIANZA, MIN_REVISIONES_ESPECIES, _wilson,
+        LIMITES_CONFIANZA, MIN_REVISIONES_ESPECIES, _wilson, nombre_cientifico as _scientific_name,
     )
 
 
@@ -127,9 +127,7 @@ def _is_valid_bird_detection(detection: models.Detection) -> bool:
     if _review_status(detection) in {"noise", "doubtful", "discarded"}:
         return False
 
-    species = _effective_species(detection).casefold()
-    excluded_terms = ("noise", "ruido", "human", "motor", "ambiente")
-    return not any(term in species for term in excluded_terms)
+    return not re.search(FILTRO_RUIDO, _effective_species(detection), re.IGNORECASE)
 
 
 def _excel_datetime(value: datetime | None) -> datetime | None:
@@ -367,6 +365,7 @@ def _build_detection_sheet(
         "Ubicación",
         "Especie BirdNET",
         "Especie efectiva",
+        "Nombre científico",
         "Confianza",
         "Revisión",
         "Especie corregida",
@@ -397,6 +396,7 @@ def _build_detection_sheet(
                 _event_location(detection),
                 _clean_species_name(detection.species),
                 _effective_species(detection),
+                _scientific_name(_effective_species(detection)),
                 detection.confidence,
                 REVIEW_LABELS.get(_review_status(detection), _review_status(detection)),
                 (
@@ -435,17 +435,18 @@ def _build_detection_sheet(
             6: 22,
             7: 27,
             8: 27,
-            9: 12,
-            10: 14,
-            11: 27,
-            12: 17,
-            13: 36,
-            14: 17,
+            9: 27,
+            10: 12,
+            11: 14,
+            12: 27,
+            13: 17,
+            14: 36,
             15: 17,
-            16: 15,
-            17: 19,
-            18: 38,
-            19: 15,
+            16: 17,
+            17: 15,
+            18: 19,
+            19: 38,
+            20: 15,
         },
     )
 
@@ -456,18 +457,19 @@ def _build_detection_sheet(
             worksheet.cell(row_number, 2).number_format = "dd/mm/yyyy hh:mm:ss"
             worksheet.cell(row_number, 3).number_format = "dd/mm/yyyy"
             worksheet.cell(row_number, 4).number_format = "hh:mm:ss"
-            worksheet.cell(row_number, 9).number_format = "0.0%"
-            worksheet.cell(row_number, 14).number_format = "0.00"
+            worksheet.cell(row_number, 9).font = Font(italic=True)
+            worksheet.cell(row_number, 10).number_format = "0.0%"
             worksheet.cell(row_number, 15).number_format = "0.00"
-            worksheet.cell(row_number, 16).number_format = "0.000000"
+            worksheet.cell(row_number, 16).number_format = "0.00"
+            worksheet.cell(row_number, 17).number_format = "0.000000"
 
-            review_cell = worksheet.cell(row_number, 10)
+            review_cell = worksheet.cell(row_number, 11)
             review_cell.fill = REVIEW_FILLS.get(
                 review_cell.value,
                 PatternFill("solid", fgColor=COLOR_GREY),
             )
 
-            quality_cell = worksheet.cell(row_number, 17)
+            quality_cell = worksheet.cell(row_number, 18)
             quality_status = str(quality_cell.value or "").casefold()
             quality_cell.fill = PatternFill(
                 "solid",
@@ -483,14 +485,14 @@ def _build_detection_sheet(
             detection = detections[row_number - 5]
             filename = detection.filename
             if filename:
-                link_cell = worksheet.cell(row_number, 19)
+                link_cell = worksheet.cell(row_number, 20)
                 link_cell.hyperlink = (
                     f"{base_url}/detections/{detection.id}/audio"
                 )
                 link_cell.style = "Hyperlink"
 
         worksheet.conditional_formatting.add(
-            f"I5:I{last_row}",
+            f"J5:J{last_row}",
             ColorScaleRule(
                 start_type="num",
                 start_value=0,
@@ -527,6 +529,7 @@ def _build_species_sheet(
         rows.append(
             [
                 species,
+                _scientific_name(species),
                 len(items),
                 mean(item.confidence for item in items),
                 reviewed,
@@ -544,6 +547,7 @@ def _build_species_sheet(
         ),
         [
             "Especie efectiva",
+            "Nombre científico",
             "Detecciones",
             "Confianza media",
             "Revisadas",
@@ -551,14 +555,15 @@ def _build_species_sheet(
         ],
         rows,
         "TablaEspecies",
-        {1: 32, 2: 15, 3: 18, 4: 14, 5: 14},
+        {1: 32, 2: 28, 3: 15, 4: 18, 5: 14, 6: 14},
     )
 
     if rows:
         last_row = 4 + len(rows)
-        _apply_row_borders(worksheet, 5, last_row, 5)
+        _apply_row_borders(worksheet, 5, last_row, 6)
         for row_number in range(5, last_row + 1):
-            worksheet.cell(row_number, 3).number_format = "0.0%"
+            worksheet.cell(row_number, 2).font = Font(italic=True)
+            worksheet.cell(row_number, 4).number_format = "0.0%"
 
         chart = BarChart()
         chart.type = "bar"
@@ -570,14 +575,14 @@ def _build_species_sheet(
         chart.width = 12
         max_row = min(last_row, 14)
         chart.add_data(
-            Reference(worksheet, min_col=2, min_row=4, max_row=max_row),
+            Reference(worksheet, min_col=3, min_row=4, max_row=max_row),
             titles_from_data=True,
         )
         chart.set_categories(
             Reference(worksheet, min_col=1, min_row=5, max_row=max_row)
         )
         chart.legend = None
-        worksheet.add_chart(chart, "G4")
+        worksheet.add_chart(chart, "H4")
 
     return worksheet, rows
 

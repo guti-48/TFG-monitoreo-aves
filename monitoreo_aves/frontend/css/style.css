@@ -350,11 +350,89 @@ code {
   padding: 18px !important;
 }
 
-.species-chart-canvas-wrap {
-  position: relative;
-  width: 100%;
+.species-ranking {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.species-ranking.is-expanded {
+  max-height: 460px;
+  overflow-y: auto;
+  padding-right: 6px;
+  scrollbar-gutter: stable;
+}
+
+.species-rank-row {
   min-width: 0;
-  height: 300px;
+}
+
+.species-rank-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+}
+
+.species-rank-name {
+  min-width: 0;
+  color: var(--text-primary);
+  font-size: 0.86rem;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.species-rank-value {
+  color: var(--text-muted);
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 0.7rem;
+  white-space: nowrap;
+}
+
+.species-rank-value strong {
+  color: var(--text-primary);
+}
+
+.species-rank-sci {
+  font-size: 0.72rem;
+  line-height: 1.2;
+}
+
+.species-rank-bar {
+  height: 8px;
+  margin-top: 5px;
+  border-radius: 999px;
+  background: var(--bg-muted);
+  overflow: hidden;
+}
+
+.species-rank-bar span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--species-color);
+}
+
+.species-rank-row.is-other .species-rank-name {
+  color: var(--text-secondary);
+  font-weight: 500;
+}
+
+/* El ruido se separa visualmente de las aves. */
+.species-rank-row.is-noise {
+  margin-top: 4px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--border-medium);
+}
+
+.species-rank-row.is-noise .species-rank-name i {
+  margin-right: 6px;
+  color: #8a7f72;
 }
 
 .species-chart-actions {
@@ -392,69 +470,82 @@ code {
   outline-offset: 2px;
 }
 
-.species-chart-all-panel {
-  max-height: 230px;
-  overflow-y: auto;
-  padding: 12px;
+.today-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 18px;
+}
+
+.today-stat {
+  padding: 10px 12px;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
   background: var(--bg-panel);
-  scrollbar-gutter: stable;
 }
 
-.species-chart-all-panel[hidden] {
-  display: none;
+.today-stat strong {
+  display: block;
+  color: var(--text-primary);
+  font-size: 1.35rem;
+  line-height: 1.1;
 }
 
-.species-chart-all-heading {
+.today-stat span {
+  color: var(--text-muted);
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+/* El cuerpo llena la tarjeta: los puntos se reparten el alto y el aviso queda abajo. */
+.today-summary-body {
   display: flex;
+  flex-direction: column;
+}
+
+.today-points {
+  flex: 1;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
   justify-content: space-between;
   gap: 12px;
-  margin-bottom: 10px;
-  color: var(--text-primary);
-  font-size: 0.78rem;
 }
 
-.species-chart-all-heading span {
-  color: var(--text-muted);
-  font-weight: 600;
-}
-
-.species-chart-all-grid {
+.today-points li {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 6px 16px;
-}
-
-.species-chart-all-item {
-  min-width: 0;
-  display: grid;
-  grid-template-columns: 26px minmax(0, 1fr) auto;
+  grid-template-columns: 22px minmax(0, 1fr);
   gap: 8px;
-  align-items: center;
-  padding: 6px 0;
-  border-bottom: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-size: 0.9rem;
+  line-height: 1.5;
 }
 
-.species-chart-all-swatch {
-  width: 26px;
-  height: 11px;
-  background: var(--species-color);
+.today-points i {
+  color: var(--green);
+  padding-top: 2px;
 }
 
-.species-chart-all-name {
-  min-width: 0;
+.today-disclaimer {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr);
+  gap: 8px;
+  margin-top: 20px;
+  padding: 12px 14px;
+  border: 1px solid rgba(166, 111, 47, 0.35);
+  border-radius: var(--radius-sm);
+  background: rgba(166, 111, 47, 0.08);
   color: var(--text-secondary);
   font-size: 0.76rem;
-  line-height: 1.2;
-  overflow-wrap: anywhere;
+  line-height: 1.45;
 }
 
-.species-chart-all-value {
-  color: var(--text-muted);
-  font-family: 'JetBrains Mono', ui-monospace, monospace;
-  font-size: 0.66rem;
-  white-space: nowrap;
+.today-disclaimer i {
+  color: var(--amber);
+  padding-top: 1px;
 }
 
 .kpi-panel {
@@ -472,6 +563,23 @@ code {
   grid-template-columns: repeat(4, minmax(0, 1fr));
   width: 100%;
   min-height: 118px;
+}
+
+@media (min-width: 768px) {
+  .kpi-grid.kpi-grid-2 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.scientific-name {
+  color: var(--text-secondary);
+  font-style: italic;
+}
+
+.species-lang-toggle .btn[aria-pressed="true"] {
+  background: var(--green);
+  border-color: var(--green);
+  color: #fff;
 }
 
 .kpi-item {
@@ -585,14 +693,14 @@ code {
 
 .main-detection-split {
   display: flex;
+  flex-direction: column;
   height: 100%;
-  min-height: 380px;
   min-width: 0;
 }
 
 .split-photo {
-  width: 38%;
-  min-width: 240px;
+  width: 100%;
+  height: 240px;
   flex-shrink: 0;
   display: flex;
   align-items: center;
@@ -606,7 +714,7 @@ code {
   width: 100%;
   height: 100%;
   display: block;
-  object-fit: contain;
+  object-fit: cover;
   object-position: center;
   background: var(--bg-muted);
 }
@@ -647,7 +755,7 @@ code {
 
 .spectrogram-container {
   flex: 1;
-  min-height: 0;
+  min-height: 200px;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -661,7 +769,7 @@ code {
   flex: 1;
   min-height: 0;
   display: block;
-  object-fit: cover;
+  object-fit: contain;
 }
 
 .empty-detection-state {
@@ -2069,10 +2177,6 @@ code {
     grid-template-columns: 1fr;
   }
 
-  .species-chart-canvas-wrap {
-    height: 280px;
-  }
-
   .kpi-item,
   .kpi-item:nth-child(2) {
     border-right: none;
@@ -2139,16 +2243,6 @@ code {
   .gauges-entropy-row {
     flex-wrap: wrap !important;
     gap: 12px !important;
-  }
-}
-
-@media (max-width: 480px) {
-  .species-chart-canvas-wrap {
-    height: 300px;
-  }
-
-  .species-chart-all-grid {
-    grid-template-columns: 1fr;
   }
 }
 

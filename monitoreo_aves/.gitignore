@@ -40,9 +40,8 @@ tools/mediamtx/auto.key
 tools/mediamtx/mediamtx.log
 tools/mediamtx/*.tar.gz
 .codex/
-AGENTS.MD
 graphify-out/
 stream-private/
 *.before-independent
-.claude/.gradle/
+.claude/
 /.DS_Store

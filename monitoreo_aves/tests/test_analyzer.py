@@ -36,3 +36,16 @@ def test_birdnet_usa_ubicacion_del_nodo_y_umbral_mas_bajo(monkeypatch):
         node_config.UMBRAL_MOTORES,
     )
     assert captured["analyzed"] is True
+
+def test_ruidos_birdnet_usan_su_umbral_y_no_el_de_aves(monkeypatch):
+    from hardware.raspberry_pi.node import main
+    monkeypatch.setattr(main, "UMBRAL_AVES", 0.65)
+    monkeypatch.setattr(main, "UMBRAL_HUMANOS", 0.35)
+    monkeypatch.setattr(main, "UMBRAL_MOTORES", 0.40)
+    res = [
+        {"species": "Siren", "scientific_name": "Siren", "confidence": 0.45},
+        {"species": "Human vocal", "scientific_name": "Human vocal", "confidence": 0.36},
+        {"species": "Dog", "confidence": 0.30},
+        {"species": "House Sparrow", "scientific_name": "Passer domesticus", "confidence": 0.50},
+    ]
+    assert set(main.filtrarDetecciones(res, 0.0)) == {"Siren", "Human vocal"}

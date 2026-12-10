@@ -356,3 +356,49 @@ def test_wilson_es_honesto_con_cero_aciertos():
     assert bajo == 0.0
     assert alto == pytest.approx(0.204, abs=0.001)  # la aproximacion normal daria [0, 0]
     assert _wilson(0, 0) == (None, None)
+
+
+def test_resumen_del_dia_interpreta_especies_gremios_y_ruido(client):
+    from backend.analisisCientifico import resumen_del_dia
+
+    node = "raspberry-resumen"
+    _crear_nodo(client, node)
+    dia = datetime(2026, 11, 3, 7, 0, tzinfo=timezone.utc)
+    device_id = _detection(client, node, dia - timedelta(days=1), "House Sparrow", "ayer.wav")["device_id"]
+    for i in range(8):
+        _detection(client, node, dia + timedelta(minutes=i), "House Sparrow", f"s{i}.wav")
+    _detection(client, node, dia + timedelta(minutes=20), "Eurasian Coot", "coot.wav")
+    _detection(client, node, dia + timedelta(minutes=21), "Eurasian Kestrel", "kes.wav")
+    _detection(client, node, dia + timedelta(minutes=30), "Siren", "siren.wav")
+
+    r = resumen_del_dia(device_id=device_id, ahora=datetime(2026, 11, 3, 13))
+    textos = " ".join(p["text"] for p in r["points"])
+
+    assert r["available"] and r["is_today"] and r["date"] == "2026-11-03"
+    assert r["stats"] == {"birds": 10, "species": 3, "noise": 1}
+    assert "gorrión común (80 %" in textos
+    assert "coro del amanecer" in textos
+    assert "focha común" in textos            # gremio acuático
+    assert "cernícalo vulgar" in textos       # rapaz
+    assert "Primer registro" in textos
+    assert "sirenas" in textos                # tipo de ruido BirdNET
+    assert "House Sparrow" in " ".join(p["text"] for p in resumen_del_dia(device_id=device_id, lang="en",
+                                                                         ahora=datetime(2026, 11, 3, 13))["points"])
+
+    # Sin aves hoy: resume el último día con aves, sin mirar al futuro.
+    r = resumen_del_dia(device_id=device_id, ahora=datetime(2026, 11, 5, 3))
+    assert r["date"] == "2026-11-03" and r["is_today"] is False
+
+    assert client.get("/analytics/today-summary", params={"device_id": device_id, "lang": "xx"}).status_code == 422
+    assert client.get("/analytics/today-summary", params={"device_id": device_id}).json()["available"] is True
+
+
+def test_ruidos_de_birdnet_no_cuentan_como_aves_en_el_analisis(client):
+    node = "raspberry-ruidos-birdnet"
+    _crear_nodo(client, node)
+    base = datetime(2026, 11, 10, 8, 0, tzinfo=timezone.utc)
+    device_id = _detection(client, node, base, "House Sparrow", "a.wav")["device_id"]
+    for i, ruido in enumerate(["Dog", "Siren", "Engine", "Power tools", "Gun"]):
+        _detection(client, node, base + timedelta(minutes=i + 1), ruido, f"r{i}.wav")
+
+    assert client.get("/analytics/activity", params={"device_id": device_id}).json()["total"] == 1

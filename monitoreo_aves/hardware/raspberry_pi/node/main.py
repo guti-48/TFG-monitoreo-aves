@@ -63,6 +63,11 @@ def stream_activo():
     except Exception as e:
         return False
 
+RUIDOS_BIRDNET = {
+    "Dog", "Engine", "Environmental", "Fireworks", "Gun", "Human non-vocal",
+    "Human vocal", "Human whistle", "Noise", "Power tools", "Siren",
+}
+
 def filtrarDetecciones(res, rms_amplitude, marcar_ruido=True):
     """aplica los umbrales y devuelve una detección por fuente (la de mayor confianza)."""
     detecciones_unicas = {}
@@ -71,9 +76,10 @@ def filtrarDetecciones(res, rms_amplitude, marcar_ruido=True):
         especie   = r['species']
         confianza = r['confidence']
 
-        es_humano = "Human" in especie
-        es_motor  = "Motor" in especie or "Noise" in especie
-        es_ruido  = es_humano or es_motor
+        # BirdNET marca los no-aves con nombre científico == común (Dog_Dog, Engine_Engine, Siren_Siren...).
+        es_ruido  = especie in RUIDOS_BIRDNET or r.get('scientific_name') == especie
+        es_humano = es_ruido and "Human" in especie
+        es_motor  = es_ruido and not es_humano
 
         if es_humano:
             valido = confianza >= UMBRAL_HUMANOS

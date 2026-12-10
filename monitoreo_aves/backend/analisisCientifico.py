@@ -1,4 +1,8 @@
+import json
 import sqlite3
+from datetime import datetime, timedelta
+from functools import lru_cache
+from pathlib import Path
 import numpy as np
 import pandas as pd
 from math import sqrt
@@ -310,4 +314,186 @@ def fiabilidad_birdnet(site_id = None, deployment_id = None, device_id = None):
         **_precision(decididas),
         "bins": tramos,
         "species": especies,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Resumen del día (tarjeta del dashboard). Reglas fijas: reproducible y sin servicios externos.
+# ---------------------------------------------------------------------------
+
+_RUTA_NOMBRES = Path(__file__).resolve().parent.parent / "frontend" / "assets" / "species-names.json"
+# Etiquetas no-ave de BirdNET V2.4, con su nombre en el texto del resumen.
+RUIDOS_BIRDNET = {
+    "Dog": "perros", "Engine": "motores", "Environmental": "sonido ambiental", "Fireworks": "pirotecnia",
+    "Gun": "disparos", "Human non-vocal": "actividad humana", "Human vocal": "voces humanas",
+    "Human whistle": "silbidos", "Noise": "ruido", "Power tools": "herramientas", "Siren": "sirenas",
+}
+# shortcut: gremios por género (no por especie); ampliar si aparecen especies fuera de estas listas.
+GENEROS_ACUATICOS = {
+    "Actitis", "Alcedo", "Anas", "Anser", "Ardea", "Ardeola", "Aythya", "Bubulcus", "Calidris", "Charadrius",
+    "Chroicocephalus", "Ciconia", "Egretta", "Fulica", "Gallinago", "Gallinula", "Grus", "Himantopus",
+    "Hydroprogne", "Ichthyaetus", "Ixobrychus", "Larus", "Limosa", "Mareca", "Netta", "Numenius",
+    "Nycticorax", "Phalacrocorax", "Phoenicopterus", "Platalea", "Plegadis", "Pluvialis", "Podiceps",
+    "Porphyrio", "Porzana", "Rallus", "Recurvirostra", "Spatula", "Sterna", "Tachybaptus", "Tringa",
+    "Vanellus", "Zapornia",
+}
+GENEROS_RAPACES = {
+    "Accipiter", "Aquila", "Asio", "Athene", "Bubo", "Buteo", "Circaetus", "Circus", "Elanus", "Falco",
+    "Hieraaetus", "Milvus", "Otus", "Pernis", "Strix", "Tyto",
+}
+GENEROS_URBANOS = {
+    "Apus", "Columba", "Corvus", "Delichon", "Hirundo", "Myiopsitta", "Passer", "Pica", "Psittacula",
+    "Streptopelia", "Sturnus",
+}
+
+
+@lru_cache(maxsize=1)
+def nombres_especies():
+    """{"nombre inglés": ["científico", "español"]}, el mismo fichero que usa el dashboard."""
+    try:
+        return json.loads(_RUTA_NOMBRES.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def nombre_cientifico(comun):
+    return nombres_especies().get(comun, [""])[0]
+
+
+def _nombre(comun, lang):
+    return nombres_especies().get(comun, [None, comun])[1].lower() if lang == "es" else comun
+
+
+def _pct(fraccion):
+    return f"{fraccion * 100:.0f} %"
+
+
+def _lista(nombres):
+    nombres = list(nombres)
+    return nombres[0] if len(nombres) == 1 else ", ".join(nombres[:-1]) + " y " + nombres[-1]
+
+
+def _gremio(comun):
+    genero = nombre_cientifico(comun).split(" ")[0]
+    if genero in GENEROS_ACUATICOS:
+        return "acuaticas"
+    if genero in GENEROS_RAPACES:
+        return "rapaces"
+    if genero in GENEROS_URBANOS:
+        return "urbanas"
+    return "otras"
+
+
+def resumen_del_dia(site_id=None, deployment_id=None, device_id=None, lang="es", ahora=None):
+    """Resumen interpretativo del día en curso (o del último día con datos si hoy aún no hay)."""
+    ahora = ahora or datetime.now()
+    df = conectar_db(site_id, deployment_id, device_id)
+    df["ts"] = pd.to_datetime(df["timestamp"], errors="coerce")
+    df = df.dropna(subset=["ts"])
+    if df.empty:
+        return {"available": False, "reason": "Sin detecciones en este alcance"}
+
+    df["comun"] = df["species"].fillna("").astype(str).map(lambda v: v.split("_", 1)[1] if "_" in v else v)
+    df["ruido"] = df["species"].str.contains(FILTRO_RUIDO, case=False, na=False)
+    df["fecha"] = df["ts"].dt.date
+    # Sin aves hoy (p. ej. de madrugada) se resume el último día con aves.
+    con_aves = df[~df["ruido"] & (df["fecha"] <= ahora.date())]["fecha"]
+    es_hoy = bool((con_aves == ahora.date()).any()) or con_aves.empty
+    dia = ahora.date() if es_hoy else con_aves.max()
+    hoy, previos = df[df["fecha"] == dia], df[df["fecha"] < dia]
+    aves = hoy[~hoy["ruido"]]
+    conteo = aves["comun"].value_counts()
+    n_aves, riqueza, n_ruido = int(len(aves)), int(len(conteo)), int(hoy["ruido"].sum())
+    puntos = []
+
+    if n_aves == 0:
+        puntos.append({"icon": "bi-moon-stars", "text": "Aún no se han registrado aves en esta jornada."})
+    else:
+        texto = f"{n_aves} detecciones de aves de {riqueza} especie{'s' if riqueza != 1 else ''}."
+        diarios_previos = previos[~previos["ruido"]].groupby("fecha").size()
+        if len(diarios_previos) >= 3:
+            media = float(diarios_previos.mean())
+            cambio = (n_aves - media) / media * 100 if media else 0
+            if abs(cambio) >= 15:
+                texto += (f" Es un {_pct(abs(cambio) / 100)} {'más' if cambio > 0 else 'menos'} que la media de los "
+                          f"días anteriores ({media:.0f}/día)")
+                texto += "." if es_hoy and cambio > 0 or not es_hoy else ", aunque el día aún no ha terminado."
+            else:
+                texto += f" Actividad en línea con la media de los días anteriores ({media:.0f}/día)."
+        puntos.append({"icon": "bi-activity", "text": texto})
+
+        top, cuota = conteo.index[0], conteo.iloc[0] / n_aves
+        empate = riqueza > 1 and conteo.iloc[0] == conteo.iloc[1]
+        texto = ("Ninguna especie destaca sobre las demás." if empate
+                 else f"Especie dominante: {_nombre(top, lang)} ({_pct(cuota)} de las aves).")
+        if riqueza > 1 and n_aves >= 10:
+            pielou = _shannon(conteo.values) / np.log(riqueza)
+            texto += (" La comunidad está muy concentrada en pocas especies." if pielou < 0.5
+                      else " El reparto entre especies es equilibrado." if pielou >= 0.75
+                      else " Hay algunas especies dominantes, pero con cierta variedad.")
+        puntos.append({"icon": "bi-trophy", "text": texto})
+
+        por_hora = aves.groupby(aves["ts"].dt.hour).size()
+        pico = int(por_hora.idxmax())
+        texto = f"El pico de actividad fue de {pico:02d}:00 a {pico:02d}:59"
+        if 5 <= pico <= 9:
+            texto += ", coherente con el coro del amanecer."
+        elif 17 <= pico <= 21:
+            texto += ", típico de la actividad del atardecer."
+        else:
+            texto += "."
+        puntos.append({"icon": "bi-clock", "text": texto})
+
+        gremios = pd.Series({c: _gremio(c) for c in conteo.index})
+        acuaticas = list(gremios[gremios == "acuaticas"].index)
+        rapaces = list(gremios[gremios == "rapaces"].index)
+        urbanas = conteo[gremios[gremios == "urbanas"].index].sum() / n_aves
+        if acuaticas:
+            puntos.append({"icon": "bi-water", "text": (
+                f"{len(acuaticas)} especie{'s' if len(acuaticas) != 1 else ''} ligada{'s' if len(acuaticas) != 1 else ''} "
+                f"al agua ({_lista(_nombre(c, lang) for c in acuaticas[:3])}): la masa de agua cercana "
+                "condiciona la comunidad que se escucha.")})
+        if urbanas >= 0.5:
+            puntos.append({"icon": "bi-buildings", "text": (
+                f"El {_pct(urbanas)} de las aves son especies asociadas a núcleos urbanos: "
+                "el entorno edificado pesa en el paisaje sonoro.")})
+        if rapaces:
+            puntos.append({"icon": "bi-binoculars", "text": (
+                f"Se oyeron rapaces ({_lista(_nombre(c, lang) for c in rapaces[:3])}), "
+                "indicador de que hay presas disponibles en la zona.")})
+
+        nuevas = [c for c in conteo.index if c not in set(previos["comun"])]
+        if nuevas and len(previos):
+            puntos.append({"icon": "bi-stars", "text": (
+                f"Primer registro en esta ubicación: {_lista(_nombre(c, lang) for c in nuevas[:3])}"
+                f"{' y otras' if len(nuevas) > 3 else ''}.")})
+
+    if len(hoy) >= 10:
+        cuota_ruido = n_ruido / len(hoy)
+        tipos = hoy[hoy["comun"].isin(RUIDOS_BIRDNET)]["comun"].value_counts()
+        texto = f"El ruido supuso el {_pct(cuota_ruido)} de los registros"
+        if len(tipos):
+            texto += f" (sobre todo {_lista(RUIDOS_BIRDNET[t] for t in tipos.index[:2])})"
+        texto += (": puede enmascarar cantos y reducir detecciones." if cuota_ruido >= 0.3
+                  else ": entorno acústico tranquilo para la escucha.")
+        puntos.append({"icon": "bi-volume-up", "text": texto})
+
+    indices = serie_indices_acusticos(site_id, deployment_id, device_id)
+    del_dia = next((d for d in indices.get("daily", []) if d["date"] == dia.isoformat()), None)
+    if del_dia and del_dia.get("ndsi") is not None:
+        ndsi = del_dia["ndsi"]
+        puntos.append({"icon": "bi-soundwave", "text": (
+            f"NDSI medio {ndsi:+.2f}: " + (
+                "predominan los sonidos biológicos sobre los de origen humano." if ndsi > 0.2
+                else "domina el ruido de origen humano (tráfico, maquinaria)." if ndsi < -0.2
+                else "equilibrio entre sonidos biológicos y ruido humano.")
+            + (" Muestra corta, interpretar con cautela." if del_dia.get("low_sample") else ""))})
+
+    return {
+        "available": True,
+        "date": dia.isoformat(),
+        "is_today": es_hoy,
+        "generated_at": ahora.isoformat(timespec="minutes"),
+        "stats": {"birds": n_aves, "species": riqueza, "noise": n_ruido},
+        "points": puntos,
     }

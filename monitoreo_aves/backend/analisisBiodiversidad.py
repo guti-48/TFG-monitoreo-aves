@@ -9,7 +9,8 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.getenv("BIRDMONITOR_DB_PATH", os.path.join(BASE_DIR, 'app', 'birdmonitor.db'))
 
 UMBRA_CONFIANZA = 0.0
-FILTRO_RUIDO = r"Noise|Ruido|Human|Motor|Ambiente"
+# Las etiquetas no-ave de BirdNET (Dog, Siren...) van ancladas al nombre completo: "gun" aparece en especies como Vireo gundlachii.
+FILTRO_RUIDO = r"Noise|Ruido|Human|Motor|Ambiente|(?:^|_)(?:Dog|Engine|Environmental|Fireworks|Gun|Power tools|Siren)$"
 ACOUSTIC_METRICS_VERSION = "maad-v2"
 
 # Duplicados heredados (anteriores a la restriccion de unicidad): el mismo evento guardado dos veces,

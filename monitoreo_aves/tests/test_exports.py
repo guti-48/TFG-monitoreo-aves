@@ -146,13 +146,17 @@ def test_informe_excel_contiene_datos_graficos_y_trazabilidad(client):
         row for row in detection_rows if row[0].value == detection["id"]
     )
     assert exported_row[7].value == "Rose-ringed Parakeet"
-    assert exported_row[8].value == 0.87
-    assert exported_row[8].number_format == "0.0%"
-    assert exported_row[9].value == "Corregida"
-    assert exported_row[16].value == "ok"
-    assert exported_row[18].hyperlink.target == (
+    assert exported_row[8].value == "Psittacula krameri"
+    assert exported_row[9].value == 0.87
+    assert exported_row[9].number_format == "0.0%"
+    assert exported_row[10].value == "Corregida"
+    assert exported_row[17].value == "ok"
+    assert exported_row[19].hyperlink.target == (
         f"http://testserver/detections/{detection['id']}/audio"
     )
+
+    species_rows = list(workbook["Especies"].iter_rows(min_row=5, values_only=True))
+    assert ("Rose-ringed Parakeet", "Psittacula krameri") in {row[:2] for row in species_rows}
 
     audio_sheet = workbook["Calidad del audio"]
     audio_rows = list(audio_sheet.iter_rows(min_row=5, values_only=True))
