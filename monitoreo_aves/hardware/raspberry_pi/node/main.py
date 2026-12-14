@@ -68,6 +68,10 @@ RUIDOS_BIRDNET = {
     "Human vocal", "Human whistle", "Noise", "Power tools", "Siren",
 }
 
+def esRuido(r):
+    """BirdNET marca los no-aves con nombre científico == común (Dog_Dog, Engine_Engine, Siren_Siren...)."""
+    return r['species'] in RUIDOS_BIRDNET or r.get('scientific_name') == r['species'] or "Noise" in r['species']
+
 def filtrarDetecciones(res, rms_amplitude, marcar_ruido=True):
     """aplica los umbrales y devuelve una detección por fuente (la de mayor confianza)."""
     detecciones_unicas = {}
@@ -76,8 +80,7 @@ def filtrarDetecciones(res, rms_amplitude, marcar_ruido=True):
         especie   = r['species']
         confianza = r['confidence']
 
-        # BirdNET marca los no-aves con nombre científico == común (Dog_Dog, Engine_Engine, Siren_Siren...).
-        es_ruido  = especie in RUIDOS_BIRDNET or r.get('scientific_name') == especie
+        es_ruido  = esRuido(r)
         es_humano = es_ruido and "Human" in especie
         es_motor  = es_ruido and not es_humano
 
@@ -271,10 +274,9 @@ def main():
                             audio_end_seconds=datos.get('time_end'),
                         )
 
-                        nombre_especie = datos['species']
-                        if "Human" not in nombre_especie and "Motor" not in nombre_especie and "Noise" not in nombre_especie:
+                        if not esRuido(datos):
                             enviarDatosBirdWeather(
-                                species=nombre_especie,
+                                species=datos['species'],
                                 scientific_name=datos.get('scientific_name'),
                                 confidence=datos['confidence'],
                                 timestamp=timestampDB,

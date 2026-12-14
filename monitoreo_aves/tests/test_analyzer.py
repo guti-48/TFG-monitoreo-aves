@@ -49,3 +49,10 @@ def test_ruidos_birdnet_usan_su_umbral_y_no_el_de_aves(monkeypatch):
         {"species": "House Sparrow", "scientific_name": "Passer domesticus", "confidence": 0.50},
     ]
     assert set(main.filtrarDetecciones(res, 0.0)) == {"Siren", "Human vocal"}
+
+def test_ruidos_birdnet_no_se_tratan_como_aves():
+    from hardware.raspberry_pi.node import main
+    for r in [{"species": "Engine", "scientific_name": "Engine"}, {"species": "Siren"},
+              {"species": "Noise_Ruido Ambiente"}, {"species": "Human vocal"}]:
+        assert main.esRuido(r)
+    assert not main.esRuido({"species": "House Sparrow", "scientific_name": "Passer domesticus"})
