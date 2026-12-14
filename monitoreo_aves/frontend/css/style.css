@@ -711,12 +711,21 @@ code {
 }
 
 .bird-photo {
+  position: relative;
   width: 100%;
   height: 100%;
   display: block;
-  object-fit: cover;
+  /* Foto completa sin recortes; el hueco lo rellena la misma foto desenfocada (::before). */
+  object-fit: contain;
   object-position: center;
-  background: var(--bg-muted);
+}
+
+.split-photo::before {
+  content: "";
+  position: absolute;
+  inset: -20px;
+  background: var(--photo-bg, none) center / cover no-repeat;
+  filter: blur(18px) brightness(0.85);
 }
 
 .photo-overlay-label {

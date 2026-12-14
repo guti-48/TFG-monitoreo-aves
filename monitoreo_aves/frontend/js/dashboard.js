@@ -3389,7 +3389,7 @@ async function renderLiveFeedSplit(d) {
 
     container.innerHTML = `
         <div class="main-detection-split enhanced-detection w-100">
-            <div class="split-photo">
+            <div class="split-photo" style="--photo-bg: url('${escapeHtml(speciesPhotoUrl)}')">
                 <img src="${speciesPhotoUrl}" class="bird-photo" alt="Imagen de referencia de ${escapeHtml(species)}" onerror="this.src='${PLACEHOLDER_IMG}'">
                 <div class="photo-overlay-label"><i class="bi bi-camera-fill me-2"></i>Imagen de Referencia</div>
             </div>
@@ -3785,9 +3785,11 @@ async function renderScienceView(container) {
             "Probabilidad de que dos eventos de detección tomados al azar correspondan a especies distintas.");
         const g3 = buildGaugeSVG(r.pielou, 0, 1, '#2f6f4e', "Pielou J'",
             "Uniformidad del reparto de eventos entre las especies detectadas. Con una sola especie no está definido.");
-        const g4 = buildGaugeSVG(Math.min(r.riqueza, 30), 0, 30, '#a66f2f', "Especies S",
+        // Escala mínima de 50 que crece de 10 en 10; el número mostrado es siempre el real (el arco ya se limita solo).
+        const speciesGaugeMax = Math.max(50, Math.ceil(speciesCount / 10) * 10);
+        const g4 = buildGaugeSVG(r.riqueza, 0, speciesGaugeMax, '#a66f2f', "Especies S",
             "Número de especies distintas registradas por BirdNET tras aplicar las revisiones humanas. No es un inventario exhaustivo.");
-        const g5 = buildGaugeSVG(Math.min(r.abundancia, 999), 0, 999, '#6f7f5a', "Eventos N",
+        const g5 = buildGaugeSVG(r.abundancia, 0, Math.max(999, Math.ceil((Number(r.abundancia) || 0) / 500) * 500), '#6f7f5a', "Eventos N",
             "Número de eventos acústicos de detección. Varios cantos pueden pertenecer al mismo ejemplar, por lo que N no equivale a individuos.");
 
         // Fila superior: 3 gauges | Fila inferior: 2 gauges centrados
