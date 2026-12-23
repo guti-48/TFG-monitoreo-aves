@@ -8,4 +8,7 @@ soundfile==0.13.1
 tensorflow==2.20.0
 birdnetlib==0.18.1
 scikit-maad==1.5.2
-requests==2.32.5
+requests==2.34.2
+# Transitivas fijadas por avisos de seguridad
+pillow==13.0.0
+certifi==2026.11.20

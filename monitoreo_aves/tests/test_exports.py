@@ -110,6 +110,9 @@ def test_informe_excel_contiene_datos_graficos_y_trazabilidad(client):
         "BirdMonitor · Informe de monitorización"
     )
     assert len(workbook["Resumen"]._charts) == 2
+    species_chart = workbook["Resumen"]._charts[0]
+    assert species_chart.series[0].val.numRef.f.startswith("'Especies'!$C$")  # detecciones, no el nombre
+    assert not species_chart.x_axis.delete
 
     ecological_sheet = workbook["Índices ecológicos"]
     ecological_headers = [
@@ -280,3 +283,14 @@ def test_informe_excel_incluye_diversidad_y_fiabilidad(client):
     resumen = {fila[0]: fila[1] for fila in workbook["Resumen"].iter_rows(min_row=5, max_row=16, max_col=2, values_only=True)}
     assert resumen["Especies estimadas (Chao1)"] == 3.0
     assert abs(resumen["Precisión de BirdNET revisada"] - 2 / 3) < 1e-9
+
+
+def test_tabla_auxiliar_neutraliza_formulas():
+    from openpyxl import Workbook
+
+    from backend.app.features.exports.routes import _small_table
+
+    worksheet = Workbook().active
+    _small_table(worksheet, 1, 1, ["Especie", "N"], [['=HYPERLINK("http://x","y")', 3]])
+    assert worksheet["A2"].data_type == "s"
+    assert worksheet["B2"].value == 3

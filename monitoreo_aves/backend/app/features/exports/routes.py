@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+from copy import copy
 from datetime import date, datetime, time, timedelta, timezone
 from io import BytesIO
-from math import log
+from math import ceil, log
 import re
 from statistics import mean
 
@@ -11,9 +12,16 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from openpyxl import Workbook
 from openpyxl.chart import BarChart, LineChart, Reference
-from openpyxl.formatting.rule import ColorScaleRule
+from openpyxl.chart.label import DataLabelList
+from openpyxl.chart.legend import Legend
+from openpyxl.chart.shapes import GraphicalProperties
+from openpyxl.drawing.line import LineProperties
+from openpyxl.chart.text import RichText
+from openpyxl.drawing.text import CharacterProperties, Paragraph, ParagraphProperties
+from openpyxl.formatting.rule import DataBarRule
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
+from openpyxl.worksheet.hyperlink import Hyperlink
 from openpyxl.worksheet.table import Table, TableStyleInfo
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, joinedload
@@ -35,7 +43,7 @@ except ModuleNotFoundError:
 
 router = APIRouter(prefix="/exports", tags=["exports"])
 
-REPORT_VERSION = "1.1"
+REPORT_VERSION = "1.2"
 EXCEL_MEDIA_TYPE = (
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 )
@@ -52,9 +60,16 @@ COLOR_GREY = "E7ECE8"
 COLOR_WHITE = "FFFFFF"
 COLOR_TEXT = "243129"
 COLOR_MUTED = "65736A"
+COLOR_LINE = "D9E0DA"
+FONT_NAME = "Arial"  # existe en Windows, macOS y Numbers; Aptos y Calibri solo con Office
+
+FORMAT_DATETIME = "dd/mm/yyyy hh:mm:ss"
+FORMAT_DATE = "dd/mm/yyyy"
+FORMAT_INTEGER = "#,##0"
+FORMAT_PERCENT = "0.0%"
 
 THIN_BORDER = Border(
-    bottom=Side(style="thin", color="CED8D0"),
+    bottom=Side(style="thin", color=COLOR_LINE),
 )
 ILLEGAL_EXCEL_CHARACTERS = re.compile(r"[\x00-\x08\x0B-\x0C\x0E-\x1F]")
 
@@ -75,6 +90,10 @@ REVIEW_FILLS = {
     "Dudosa": PatternFill("solid", fgColor=COLOR_EARTH_LIGHT),
     "Descartada": PatternFill("solid", fgColor=COLOR_RED_LIGHT),
 }
+
+
+def _font(**options) -> Font:
+    return Font(**{"name": FONT_NAME, "size": 10, "color": COLOR_TEXT, **options})
 
 
 def _safe_text(value: object | None) -> str:
@@ -190,33 +209,80 @@ def _style_title(
     subtitle: str,
     last_column: int,
 ) -> None:
-    last_letter = get_column_letter(max(2, last_column))
-    worksheet.merge_cells(f"A1:{last_letter}1")
+    """Cabecera de la hoja. Se llama con los anchos de columna ya fijados."""
+    worksheet.merge_cells(start_row=1, start_column=1, end_row=1, end_column=last_column)
     worksheet["A1"] = title
-    worksheet["A1"].font = Font(
-        name="Aptos Display",
-        size=20,
-        bold=True,
-        color=COLOR_WHITE,
-    )
     worksheet["A1"].fill = PatternFill("solid", fgColor=COLOR_DARK)
-    worksheet["A1"].alignment = Alignment(vertical="center")
-    worksheet.row_dimensions[1].height = 34
+    worksheet["A1"].font = _font(size=16, bold=True, color=COLOR_WHITE)
+    worksheet["A1"].alignment = Alignment(horizontal="left", vertical="center", indent=1)
+    worksheet.row_dimensions[1].height = 36
 
-    worksheet.merge_cells(f"A2:{last_letter}2")
-    worksheet["A2"] = subtitle
-    worksheet["A2"].font = Font(size=10, italic=True, color=COLOR_MUTED)
-    worksheet["A2"].alignment = Alignment(vertical="center")
-    worksheet.row_dimensions[2].height = 23
+    # El subtitulo ocupa un ancho legible (no las 29 columnas) y la fila crece con el texto.
+    span, width = 1, worksheet.column_dimensions["A"].width
+    while span < last_column and width < 110:
+        span += 1
+        width += worksheet.column_dimensions[get_column_letter(span)].width
+    if span > 1:
+        worksheet.merge_cells(start_row=2, start_column=1, end_row=2, end_column=span)
+    worksheet["A2"] = _safe_text(subtitle)
+    worksheet["A2"].font = _font(color=COLOR_MUTED)
+    worksheet["A2"].alignment = Alignment(
+        horizontal="left", vertical="center", wrap_text=True, indent=1
+    )
+    worksheet.row_dimensions[2].height = 12 + 13 * ceil(len(subtitle) / width)
+    worksheet.row_dimensions[3].height = 8
 
 
-def _style_header_row(worksheet, row: int, columns: int) -> None:
-    for column in range(1, columns + 1):
+def _style_header_row(worksheet, row: int, columns: int, first_column: int = 1) -> None:
+    for column in range(first_column, first_column + columns):
         cell = worksheet.cell(row=row, column=column)
-        cell.font = Font(bold=True, color=COLOR_WHITE)
+        cell.font = _font(bold=True, color=COLOR_WHITE)
         cell.fill = PatternFill("solid", fgColor=COLOR_GREEN)
-        cell.alignment = Alignment(vertical="center", wrap_text=True)
-    worksheet.row_dimensions[row].height = 29
+        cell.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True, indent=1)
+    worksheet.row_dimensions[row].height = 32
+
+
+def _style_body(
+    worksheet,
+    first_row: int,
+    last_row: int,
+    columns: int,
+    formats: dict[int, str] | None = None,
+    first_column: int = 1,
+) -> None:
+    """Estilo de los datos: numeros a la derecha (tambien su cabecera) y texto a la izquierda."""
+    formats = formats or {}
+    for column in range(first_column, first_column + columns):
+        # Copiar un estilo por columna es mucho mas rapido que asignarlo en miles de celdas.
+        styles: dict[bool, object] = {}
+        for row in range(first_row, last_row + 1):
+            cell = worksheet.cell(row, column)
+            numeric = isinstance(cell.value, (int, float))
+            if numeric not in styles:
+                cell.font = _font()
+                cell.border = THIN_BORDER
+                cell.alignment = Alignment(
+                    horizontal="right" if numeric else "left", vertical="center", indent=1
+                )
+                if column in formats:
+                    cell.number_format = formats[column]
+                styles[numeric] = copy(cell._style)
+            else:
+                cell._style = copy(styles[numeric])
+        if True in styles:
+            worksheet.cell(first_row - 1, column).alignment = Alignment(
+                horizontal="right", vertical="center", wrap_text=True, indent=1
+            )
+
+
+def _add_table(worksheet, name: str, header_row: int, last_row: int, columns: int) -> None:
+    """Tabla de Excel (filtros y orden); el aspecto lo ponen los estilos de celda."""
+    table = Table(
+        displayName=name,
+        ref=f"A{header_row}:{get_column_letter(columns)}{last_row}",
+    )
+    table.tableStyleInfo = TableStyleInfo(name="TableStyleLight1", showRowStripes=False)
+    worksheet.add_table(table)
 
 
 def _set_column_widths(
@@ -246,8 +312,10 @@ def _create_table_sheet(
     rows: list[list[object]],
     table_name: str,
     widths: dict[int, float] | None = None,
+    formats: dict[int, str] | None = None,
 ):
     worksheet = workbook.create_sheet(name)
+    _set_column_widths(worksheet, headers, rows, widths)
     _style_title(worksheet, title, subtitle, len(headers))
 
     header_row = 4
@@ -261,22 +329,10 @@ def _create_table_sheet(
         )
 
     if rows:
-        table = Table(
-            displayName=table_name,
-            ref=f"A{header_row}:{get_column_letter(len(headers))}{header_row + len(rows)}",
-        )
-        table.tableStyleInfo = TableStyleInfo(
-            name="TableStyleMedium4",
-            showFirstColumn=False,
-            showLastColumn=False,
-            showRowStripes=True,
-            showColumnStripes=False,
-        )
-        worksheet.add_table(table)
+        last_row = header_row + len(rows)
+        _style_body(worksheet, header_row + 1, last_row, len(headers), formats)
+        _add_table(worksheet, table_name, header_row, last_row, len(headers))
     else:
-        worksheet.auto_filter.ref = (
-            f"A{header_row}:{get_column_letter(len(headers))}{header_row}"
-        )
         worksheet.merge_cells(
             start_row=header_row + 2,
             start_column=1,
@@ -285,24 +341,81 @@ def _create_table_sheet(
         )
         empty_cell = worksheet.cell(row=header_row + 2, column=1)
         empty_cell.value = "No hay datos para los filtros seleccionados."
-        empty_cell.font = Font(italic=True, color=COLOR_MUTED)
+        empty_cell.font = _font(italic=True, color=COLOR_MUTED)
 
     worksheet.freeze_panes = "A5"
-    worksheet.sheet_view.showGridLines = False
-    _set_column_widths(worksheet, headers, rows, widths)
     return worksheet
 
 
-def _apply_row_borders(worksheet, first_row: int, last_row: int, columns: int):
-    for row in worksheet.iter_rows(
-        min_row=first_row,
-        max_row=last_row,
-        min_col=1,
-        max_col=columns,
-    ):
-        for cell in row:
-            cell.border = THIN_BORDER
-            cell.alignment = Alignment(vertical="top")
+def _finish_chart(chart, title: str, category_title: str, value_title: str) -> None:
+    """Aspecto comun de los graficos. Se llama con los datos ya cargados."""
+    chart.title = title
+    chart.title.overlay = False
+    chart.title.tx.rich.p[0].pPr = ParagraphProperties(
+        defRPr=CharacterProperties(sz=1200, b=True, solidFill=COLOR_DARK)
+    )
+    chart.width, chart.height = 17, 8.5
+    chart.legend = None
+    chart.x_axis.title = category_title
+    chart.y_axis.title = value_title
+    for axis in (chart.x_axis, chart.y_axis):
+        axis.delete = False  # openpyxl 3.1 no lo escribe y Excel oculta los ejes
+        axis.title.overlay = False
+        axis.txPr = RichText(
+            p=[Paragraph(
+                pPr=ParagraphProperties(defRPr=CharacterProperties(sz=900, solidFill=COLOR_MUTED)),
+                endParaRPr=CharacterProperties(sz=900),
+            )]
+        )
+    chart.y_axis.majorGridlines.spPr = GraphicalProperties(
+        ln=LineProperties(solidFill=COLOR_LINE)
+    )
+    for series in chart.series:
+        if isinstance(chart, BarChart):
+            series.graphicalProperties.solidFill = COLOR_GREEN
+        else:
+            series.graphicalProperties.line.solidFill = COLOR_GREEN
+            series.graphicalProperties.line.width = 28000
+            series.smooth = False
+
+
+def _species_chart(species_sheet, species_count: int) -> BarChart:
+    """Diez especies con mas detecciones, de mayor a menor."""
+    last_row = 4 + min(species_count, 10)
+    chart = BarChart()
+    chart.type = "bar"
+    chart.gapWidth = 45
+    chart.add_data(
+        Reference(species_sheet, min_col=3, min_row=4, max_row=last_row),
+        titles_from_data=True,
+    )
+    chart.set_categories(Reference(species_sheet, min_col=1, min_row=5, max_row=last_row))
+    _finish_chart(chart, "Especies más detectadas (n.º de detecciones)", "Especie", "Detecciones")
+    chart.x_axis.scaling.orientation = "maxMin"
+    chart.x_axis.title = chart.y_axis.title = None  # ya lo dice el titulo
+    chart.y_axis.crosses = "max"  # al invertir el orden, mantiene la escala abajo
+    chart.dataLabels = DataLabelList(
+        showVal=True, showSerName=False, showCatName=False, showLegendKey=False, showPercent=False
+    )
+    return chart
+
+
+def _activity_chart(activity_sheet) -> LineChart:
+    chart = LineChart()
+    chart.add_data(
+        Reference(activity_sheet, min_col=3, min_row=4, max_row=28),
+        titles_from_data=True,
+    )
+    chart.set_categories(Reference(activity_sheet, min_col=1, min_row=5, max_row=28))
+    _finish_chart(chart, "Actividad por hora del día", "Hora", "Detecciones")
+    return chart
+
+
+def _confidence_bars(worksheet, cells: str) -> None:
+    worksheet.conditional_formatting.add(
+        cells,
+        DataBarRule(start_type="num", start_value=0, end_type="num", end_value=1, color="A9CDB5"),
+    )
 
 
 def _mean_attribute(
@@ -343,7 +456,7 @@ def _biodiversity_indices(
     return (
         event_count,
         species_count,
-        round(shannon, 3),
+        round(shannon, 3) + 0.0,  # evita mostrar -0,000 con una sola especie
         round(simpson, 3),
         round(pielou, 3) if pielou is not None else None,
         "DESCRIPTIVO",
@@ -358,7 +471,7 @@ def _build_detection_sheet(
 ):
     headers = [
         "ID",
-        "Timestamp",
+        "Fecha y hora",
         "Fecha",
         "Hora",
         "Nodo",
@@ -448,20 +561,21 @@ def _build_detection_sheet(
             19: 38,
             20: 15,
         },
+        {
+            2: FORMAT_DATETIME,
+            3: FORMAT_DATE,
+            4: "hh:mm:ss",
+            10: FORMAT_PERCENT,
+            15: "0.00",
+            16: "0.00",
+            17: "0.0000",
+        },
     )
 
     if rows:
         last_row = 4 + len(rows)
-        _apply_row_borders(worksheet, 5, last_row, len(headers))
         for row_number in range(5, last_row + 1):
-            worksheet.cell(row_number, 2).number_format = "dd/mm/yyyy hh:mm:ss"
-            worksheet.cell(row_number, 3).number_format = "dd/mm/yyyy"
-            worksheet.cell(row_number, 4).number_format = "hh:mm:ss"
-            worksheet.cell(row_number, 9).font = Font(italic=True)
-            worksheet.cell(row_number, 10).number_format = "0.0%"
-            worksheet.cell(row_number, 15).number_format = "0.00"
-            worksheet.cell(row_number, 16).number_format = "0.00"
-            worksheet.cell(row_number, 17).number_format = "0.000000"
+            worksheet.cell(row_number, 9).font = _font(italic=True)
 
             review_cell = worksheet.cell(row_number, 11)
             review_cell.fill = REVIEW_FILLS.get(
@@ -489,26 +603,9 @@ def _build_detection_sheet(
                 link_cell.hyperlink = (
                     f"{base_url}/detections/{detection.id}/audio"
                 )
-                link_cell.style = "Hyperlink"
+                link_cell.font = _font(color="0563C1", underline="single")
 
-        worksheet.conditional_formatting.add(
-            f"J5:J{last_row}",
-            ColorScaleRule(
-                start_type="num",
-                start_value=0,
-                start_color=COLOR_RED,
-                mid_type="num",
-                mid_value=0.7,
-                mid_color="F4D06F",
-                end_type="num",
-                end_value=1,
-                end_color="63A46C",
-            ),
-        )
-    worksheet.sheet_properties.pageSetUpPr.fitToPage = True
-    worksheet.page_setup.fitToWidth = 1
-    worksheet.page_setup.fitToHeight = 0
-    worksheet.print_title_rows = "1:4"
+        _confidence_bars(worksheet, f"J5:J{last_row}")
     return worksheet
 
 
@@ -556,33 +653,15 @@ def _build_species_sheet(
         rows,
         "TablaEspecies",
         {1: 32, 2: 28, 3: 15, 4: 18, 5: 14, 6: 14},
+        {3: FORMAT_INTEGER, 4: FORMAT_PERCENT},
     )
 
     if rows:
         last_row = 4 + len(rows)
-        _apply_row_borders(worksheet, 5, last_row, 6)
         for row_number in range(5, last_row + 1):
-            worksheet.cell(row_number, 2).font = Font(italic=True)
-            worksheet.cell(row_number, 4).number_format = "0.0%"
-
-        chart = BarChart()
-        chart.type = "bar"
-        chart.style = 10
-        chart.title = "Especies más detectadas"
-        chart.y_axis.title = "Especie"
-        chart.x_axis.title = "Detecciones"
-        chart.height = 7.5
-        chart.width = 12
-        max_row = min(last_row, 14)
-        chart.add_data(
-            Reference(worksheet, min_col=3, min_row=4, max_row=max_row),
-            titles_from_data=True,
-        )
-        chart.set_categories(
-            Reference(worksheet, min_col=1, min_row=5, max_row=max_row)
-        )
-        chart.legend = None
-        worksheet.add_chart(chart, "H4")
+            worksheet.cell(row_number, 2).font = _font(italic=True)
+        _confidence_bars(worksheet, f"D5:D{last_row}")
+        worksheet.add_chart(_species_chart(worksheet, len(rows)), "H4")
 
     return worksheet, rows
 
@@ -606,7 +685,7 @@ def _build_activity_sheet(
                 f"{hour:02d}:00",
                 f"{hour:02d}:00 - {hour:02d}:59",
                 len(items),
-                mean(item.confidence for item in items) if items else 0.0,
+                mean(item.confidence for item in items) if items else None,
                 len(species),
                 ", ".join(species),
             ]
@@ -630,30 +709,18 @@ def _build_activity_sheet(
         ],
         rows,
         "TablaActividadHoraria",
-        {1: 11, 2: 19, 3: 15, 4: 18, 5: 18, 6: 48},
+        {1: 11, 2: 19, 3: 15, 4: 18, 5: 18, 6: 70},
+        {4: FORMAT_PERCENT},
     )
-
-    last_row = 4 + len(rows)
-    _apply_row_borders(worksheet, 5, last_row, 6)
-    for row_number in range(5, last_row + 1):
-        worksheet.cell(row_number, 4).number_format = "0.0%"
-
-    chart = LineChart()
-    chart.style = 13
-    chart.title = "Curva de actividad diaria"
-    chart.y_axis.title = "Detecciones"
-    chart.x_axis.title = "Hora"
-    chart.height = 7.5
-    chart.width = 13
-    chart.add_data(
-        Reference(worksheet, min_col=3, min_row=4, max_row=last_row),
-        titles_from_data=True,
-    )
-    chart.set_categories(
-        Reference(worksheet, min_col=1, min_row=5, max_row=last_row)
-    )
-    chart.legend = None
-    worksheet.add_chart(chart, "H4")
+    for row_number in range(5, 5 + len(rows)):
+        species_cell = worksheet.cell(row_number, 6)
+        species_cell.alignment = Alignment(
+            horizontal="left", vertical="center", wrap_text=True, indent=1
+        )
+        worksheet.row_dimensions[row_number].height = max(
+            16, 4 + 13 * ceil(len(species_cell.value or "") / 70)
+        )
+    worksheet.add_chart(_activity_chart(worksheet), "H4")
     return worksheet, rows
 
 
@@ -778,32 +845,30 @@ def _build_biodiversity_sheet(
             3: 25,
             4: 24,
             5: 23,
-            **{column: 18 for column in range(6, 18)},
+            **{column: 14 for column in range(6, 18)},
         },
+        {column: "0.000" for column in range(6, 18)},
     )
 
-    if rows:
-        last_row = 4 + len(rows)
-        _apply_row_borders(worksheet, 5, last_row, len(headers))
-        for row_number in range(5, last_row + 1):
-            worksheet.cell(row_number, 3).fill = PatternFill(
-                "solid", fgColor=COLOR_BLUE_LIGHT
-            )
-            for column in range(6, 18):
-                worksheet.cell(row_number, column).number_format = "0.000"
     return worksheet
 
 
-def _small_table(worksheet, top: int, left: int, headers: list[str], rows: list[list[object]]) -> None:
+def _small_table(
+    worksheet,
+    top: int,
+    left: int,
+    headers: list[str],
+    rows: list[list[object]],
+    formats: dict[int, str] | None = None,
+) -> None:
     # Tabla auxiliar junto a la principal (bloque de indicadores o datos de un grafico).
-    for column, header in enumerate(headers, start=left):
-        cell = worksheet.cell(top, column, value=header)
-        cell.font = Font(bold=True, color=COLOR_WHITE)
-        cell.fill = PatternFill("solid", fgColor=COLOR_GREEN)
-        cell.alignment = Alignment(vertical="center", wrap_text=True)
-    for offset, row in enumerate(rows, start=1):
+    for offset, row in enumerate([headers, *rows]):
         for column, value in enumerate(row, start=left):
-            worksheet.cell(top + offset, column, value=value).border = THIN_BORDER
+            worksheet.cell(
+                top + offset, column, value=_safe_text(value) if isinstance(value, str) else value
+            )
+    _style_header_row(worksheet, top, len(headers), left)
+    _style_body(worksheet, top + 1, top + len(rows), len(headers), formats, left)
 
 
 def _build_diversity_sheet(
@@ -840,17 +905,13 @@ def _build_diversity_sheet(
         headers,
         rows,
         "TablaDiversidadSemanal",
-        {1: 16, 2: 15, 3: 12, 4: 12, 5: 12, 6: 12, 7: 22},
+        {1: 16, 2: 16, 3: 13, 4: 13, 5: 15, 6: 13, 7: 24},
+        {1: FORMAT_DATE, 4: "0.000", 5: "0.000", 6: "0.000"},
     )
     if not rows:
         return None
 
     last_row = 4 + len(rows)
-    _apply_row_borders(worksheet, 5, last_row, len(headers))
-    for row_number in range(5, last_row + 1):
-        worksheet.cell(row_number, 1).number_format = "dd/mm/yyyy"
-        for column in (4, 5, 6):
-            worksheet.cell(row_number, column).number_format = "0.000"
 
     counts = Counter(_effective_species(item) for item in valid_detections)
     observed = len(counts)
@@ -866,7 +927,7 @@ def _build_diversity_sheet(
         ["Especies vistas 2 veces (f2)", doubletons],
         ["Días con detecciones", len(by_day)],
     ])
-    worksheet.cell(7, 10).number_format = "0.0%"
+    worksheet.cell(7, 10).number_format = FORMAT_PERCENT
 
     seen: set[str] = set()
     curve = []
@@ -874,39 +935,30 @@ def _build_diversity_sheet(
         seen |= by_day[day]
         curve.append([number, day, len(seen), round(chao1, 1)])
     curve_top = 13
-    _small_table(worksheet, curve_top, 9, ["Día de muestreo", "Fecha", "Especies acumuladas", "Chao1"], curve)
-    for row_number in range(curve_top + 1, curve_top + len(curve) + 1):
-        worksheet.cell(row_number, 10).number_format = "dd/mm/yyyy"
-    for column, width in zip("IJKL", (28, 13, 13, 10)):
+    _small_table(worksheet, curve_top, 9, ["Día de muestreo", "Fecha", "Especies acumuladas", "Chao1"], curve, {10: FORMAT_DATE, 12: "0.0"})
+    worksheet.row_dimensions[curve_top].height = None  # comparte fila con la tabla semanal
+    for column, width in zip("IJKL", (30, 14, 23, 11)):
         worksheet.column_dimensions[column].width = width
 
     shannon_chart = LineChart()
-    shannon_chart.style = 13
-    shannon_chart.title = "Shannon H' por semana"
-    shannon_chart.y_axis.title = "Shannon H'"
-    shannon_chart.x_axis.title = "Semana"
-    shannon_chart.x_axis.number_format = "dd/mm"
-    shannon_chart.height = 7.5
-    shannon_chart.width = 15
     shannon_chart.add_data(Reference(worksheet, min_col=4, min_row=4, max_row=last_row), titles_from_data=True)
     shannon_chart.set_categories(Reference(worksheet, min_col=1, min_row=5, max_row=last_row))
-    shannon_chart.legend = None
+    _finish_chart(shannon_chart, "Shannon H' por semana", "Semana", "Shannon H'")
+    shannon_chart.x_axis.number_format = "dd/mm"
     worksheet.add_chart(shannon_chart, "N4")
 
     curve_chart = LineChart()
-    curve_chart.style = 12
-    curve_chart.title = "Curva de acumulación de especies"
-    curve_chart.y_axis.title = "Especies"
-    curve_chart.x_axis.title = "Días de muestreo con detecciones"
-    curve_chart.height = 7.5
-    curve_chart.width = 15
     curve_chart.add_data(
         Reference(worksheet, min_col=11, max_col=12, min_row=curve_top, max_row=curve_top + len(curve)),
         titles_from_data=True,
     )
     curve_chart.set_categories(Reference(worksheet, min_col=9, min_row=curve_top + 1, max_row=curve_top + len(curve)))
+    _finish_chart(curve_chart, "Curva de acumulación de especies", "Días de muestreo con detecciones", "Especies")
+    curve_chart.legend = Legend()
+    curve_chart.legend.position = "t"
+    curve_chart.series[1].graphicalProperties.line.solidFill = COLOR_EARTH
     curve_chart.series[1].graphicalProperties.line.dashStyle = "dash"
-    worksheet.add_chart(curve_chart, "N21")
+    worksheet.add_chart(curve_chart, "N22")
     return round(chao1, 1)
 
 
@@ -950,18 +1002,16 @@ def _build_reliability_sheet(
         headers,
         rows,
         "TablaFiabilidadTramos",
-        {1: 22, **{column: 13 for column in range(2, 9)}},
+        {1: 30, **{column: 16 for column in range(2, 9)}},
+        {column: FORMAT_PERCENT for column in (6, 7, 8)},
     )
     if not rows:
         return None
 
     last_row = 4 + len(rows)
-    _apply_row_borders(worksheet, 5, last_row, len(headers))
-    for row_number in range(5, last_row + 1):
-        for column in (6, 7, 8):
-            worksheet.cell(row_number, column).number_format = "0.0%"
     for column in range(1, len(headers) + 1):
-        worksheet.cell(last_row, column).font = Font(bold=True)
+        worksheet.cell(last_row, column).font = _font(bold=True)
+        worksheet.cell(last_row, column).fill = PatternFill("solid", fgColor=COLOR_GREEN_LIGHT)
 
     by_species: dict[str, list[models.Detection]] = defaultdict(list)
     for item in birds:
@@ -975,14 +1025,11 @@ def _build_reliability_sheet(
 
     title_row = last_row + 3
     worksheet.cell(title_row, 1, value=f"Precisión por especie (mínimo {MIN_REVISIONES_ESPECIES} revisiones decididas), de peor a mejor")
-    worksheet.cell(title_row, 1).font = Font(size=13, bold=True, color=COLOR_DARK)
+    worksheet.cell(title_row, 1).font = _font(size=12, bold=True, color=COLOR_DARK)
     species_headers = ["Especie (según BirdNET)", "Decididas", "Correctas", "Precisión", "IC 95 % inferior", "IC 95 % superior"]
-    _small_table(worksheet, title_row + 1, 1, species_headers, species_rows)
-    for row_number in range(title_row + 2, title_row + 2 + len(species_rows)):
-        for column in (4, 5, 6):
-            worksheet.cell(row_number, column).number_format = "0.0%"
+    _small_table(worksheet, title_row + 1, 1, species_headers, species_rows, {column: FORMAT_PERCENT for column in (4, 5, 6)})
     if not species_rows:
-        worksheet.cell(title_row + 2, 1, value="Ninguna especie alcanza todavía el mínimo de revisiones.").font = Font(italic=True, color=COLOR_MUTED)
+        worksheet.cell(title_row + 2, 1, value="Ninguna especie alcanza todavía el mínimo de revisiones.").font = _font(italic=True, color=COLOR_MUTED)
 
     note_row = title_row + 3 + max(len(species_rows), 1)
     worksheet.cell(note_row, 1, value=(
@@ -991,22 +1038,17 @@ def _build_reliability_sheet(
         "muestra aleatoria (se revisa lo que llama la atención) y las hace una sola persona."
     ))
     worksheet.cell(note_row, 1).alignment = Alignment(wrap_text=True, vertical="top")
-    worksheet.cell(note_row, 1).font = Font(color=COLOR_MUTED)
+    worksheet.cell(note_row, 1).font = _font(color=COLOR_MUTED)
     worksheet.merge_cells(start_row=note_row, start_column=1, end_row=note_row + 3, end_column=8)
 
     chart = BarChart()
-    chart.style = 10
-    chart.title = "Precisión por tramo de confianza"
-    chart.y_axis.title = "Precisión"
-    chart.x_axis.title = "Confianza BirdNET"
+    chart.gapWidth = 60
+    chart.add_data(Reference(worksheet, min_col=6, min_row=4, max_row=last_row - 1), titles_from_data=True)
+    chart.set_categories(Reference(worksheet, min_col=1, min_row=5, max_row=last_row - 1))
+    _finish_chart(chart, "Precisión por tramo de confianza", "Confianza BirdNET", "Precisión")
     chart.y_axis.scaling.min = 0
     chart.y_axis.scaling.max = 1
     chart.y_axis.number_format = "0%"
-    chart.height = 7.5
-    chart.width = 14
-    chart.add_data(Reference(worksheet, min_col=6, min_row=4, max_row=last_row - 1), titles_from_data=True)
-    chart.set_categories(Reference(worksheet, min_col=1, min_row=5, max_row=last_row - 1))
-    chart.legend = None
     worksheet.add_chart(chart, "J4")
     return rows[-1][5]
 
@@ -1017,7 +1059,7 @@ def _build_audio_quality_sheet(
 ):
     headers = [
         "ID",
-        "Timestamp",
+        "Fecha y hora",
         "Fecha",
         "Hora",
         "Nodo",
@@ -1110,22 +1152,21 @@ def _build_audio_quality_sheet(
             20: 20,
             21: 24,
         },
+        {
+            2: FORMAT_DATETIME,
+            3: FORMAT_DATE,
+            4: "hh:mm:ss",
+            8: FORMAT_INTEGER,
+            9: "0.00",
+            **{column: "0.0000" for column in (10, 11, 13, 14)},
+            12: "0.000%",
+            **{column: "0.000" for column in range(22, 30)},
+        },
     )
 
     if rows:
         last_row = 4 + len(rows)
-        _apply_row_borders(worksheet, 5, last_row, len(headers))
         for row_number in range(5, last_row + 1):
-            worksheet.cell(row_number, 2).number_format = "dd/mm/yyyy hh:mm:ss"
-            worksheet.cell(row_number, 3).number_format = "dd/mm/yyyy"
-            worksheet.cell(row_number, 4).number_format = "hh:mm:ss"
-            worksheet.cell(row_number, 9).number_format = "0.00"
-            for column in (10, 11, 13, 14):
-                worksheet.cell(row_number, column).number_format = "0.000000"
-            worksheet.cell(row_number, 12).number_format = "0.000%"
-            for column in range(22, 30):
-                worksheet.cell(row_number, column).number_format = "0.000"
-
             status_cell = worksheet.cell(row_number, 15)
             status = str(status_cell.value or "").casefold()
             status_cell.fill = PatternFill(
@@ -1153,7 +1194,7 @@ def _build_reviews_sheet(
     ]
     headers = [
         "ID detección",
-        "Timestamp",
+        "Fecha y hora",
         "Nodo",
         "Ubicación",
         "Especie BirdNET",
@@ -1217,16 +1258,12 @@ def _build_reviews_sheet(
             12: 20,
             13: 20,
         },
+        {2: FORMAT_DATETIME, 6: FORMAT_PERCENT, 12: FORMAT_DATETIME, 13: FORMAT_DATETIME},
     )
 
     if rows:
         last_row = 4 + len(rows)
-        _apply_row_borders(worksheet, 5, last_row, len(headers))
         for row_number in range(5, last_row + 1):
-            worksheet.cell(row_number, 2).number_format = "dd/mm/yyyy hh:mm:ss"
-            worksheet.cell(row_number, 6).number_format = "0.0%"
-            worksheet.cell(row_number, 12).number_format = "dd/mm/yyyy hh:mm:ss"
-            worksheet.cell(row_number, 13).number_format = "dd/mm/yyyy hh:mm:ss"
             status_cell = worksheet.cell(row_number, 7)
             status_cell.fill = REVIEW_FILLS.get(
                 status_cell.value,
@@ -1241,14 +1278,14 @@ def _format_period(
     timestamps: list[datetime],
 ) -> str:
     if date_from or date_to:
-        start = date_from.isoformat() if date_from else "inicio"
-        end = date_to.isoformat() if date_to else "actualidad"
+        start = date_from.strftime("%d/%m/%Y") if date_from else "inicio"
+        end = date_to.strftime("%d/%m/%Y") if date_to else "actualidad"
         return f"{start} – {end}"
     if not timestamps:
         return "Sin datos"
     return (
-        f"{min(timestamps).date().isoformat()} – "
-        f"{max(timestamps).date().isoformat()}"
+        f"{min(timestamps):%d/%m/%Y} – "
+        f"{max(timestamps):%d/%m/%Y}"
     )
 
 
@@ -1264,11 +1301,13 @@ def _build_metadata_sheet(
     deployment: models.Deployment | None,
 ):
     worksheet = workbook.create_sheet("Metadatos")
+    for column, width in zip("ABCDEF", (29, 40, 64, 24, 24, 24)):
+        worksheet.column_dimensions[column].width = width
     _style_title(
         worksheet,
         "Metadatos y metodología",
         "Información necesaria para interpretar y reproducir el informe.",
-        4,
+        6,
     )
 
     timestamps = [
@@ -1304,7 +1343,7 @@ def _build_metadata_sheet(
         ],
         [
             "Generado en UTC",
-            datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+            datetime.now(timezone.utc).strftime("%d/%m/%Y %H:%M:%S"),
             "Fecha y hora de generación del archivo.",
         ],
         [
@@ -1328,7 +1367,7 @@ def _build_metadata_sheet(
                 if site
                 else "Todos los sitios"
             ),
-            "Ubicacion geografica aplicada en el servidor.",
+            "Ubicación geográfica aplicada en el servidor.",
         ],
         [
             "Filtro de despliegue",
@@ -1339,7 +1378,7 @@ def _build_metadata_sheet(
                 if site
                 else "Todos los despliegues"
             ),
-            "Campana concreta aplicada al informe.",
+            "Campaña concreta aplicada al informe.",
         ],
         [
             "Detecciones exportadas",
@@ -1398,16 +1437,14 @@ def _build_metadata_sheet(
         )
 
     metadata_end = 4 + len(metadata)
-    metadata_table = Table(
-        displayName="TablaMetadatos",
-        ref=f"A4:C{metadata_end}",
-    )
-    metadata_table.tableStyleInfo = TableStyleInfo(
-        name="TableStyleMedium4",
-        showRowStripes=True,
-    )
-    worksheet.add_table(metadata_table)
-    _apply_row_borders(worksheet, 5, metadata_end, 3)
+    _style_body(worksheet, 5, metadata_end, 3)
+    _add_table(worksheet, "TablaMetadatos", 4, metadata_end, 3)
+    for row_number in range(5, metadata_end + 1):
+        worksheet.cell(row_number, 1).font = _font(bold=True)
+        worksheet.cell(row_number, 2).alignment = Alignment(
+            horizontal="left", vertical="center", wrap_text=True, indent=1
+        )
+    worksheet["B4"].alignment = Alignment(horizontal="left", vertical="center", indent=1)
 
     node_title_row = metadata_end + 3
     worksheet.merge_cells(
@@ -1418,7 +1455,7 @@ def _build_metadata_sheet(
     )
     node_title = worksheet.cell(node_title_row, 1)
     node_title.value = "Nodos incluidos"
-    node_title.font = Font(size=14, bold=True, color=COLOR_DARK)
+    node_title.font = _font(size=12, bold=True, color=COLOR_DARK)
 
     node_header_row = node_title_row + 1
     node_headers = [
@@ -1468,21 +1505,8 @@ def _build_metadata_sheet(
 
     node_end = node_header_row + len(filtered_devices)
     if filtered_devices:
-        node_table = Table(
-            displayName="TablaNodosInforme",
-            ref=f"A{node_header_row}:F{node_end}",
-        )
-        node_table.tableStyleInfo = TableStyleInfo(
-            name="TableStyleMedium4",
-            showRowStripes=True,
-        )
-        worksheet.add_table(node_table)
-        _apply_row_borders(
-            worksheet,
-            node_header_row + 1,
-            node_end,
-            len(node_headers),
-        )
+        _style_body(worksheet, node_header_row + 1, node_end, len(node_headers))
+        _add_table(worksheet, "TablaNodosInforme", node_header_row, node_end, len(node_headers))
 
     index_title_row = max(node_end, node_header_row) + 3
     worksheet.merge_cells(
@@ -1493,7 +1517,7 @@ def _build_metadata_sheet(
     )
     index_title = worksheet.cell(index_title_row, 1)
     index_title.value = "Definición resumida de indicadores"
-    index_title.font = Font(size=14, bold=True, color=COLOR_DARK)
+    index_title.font = _font(size=12, bold=True, color=COLOR_DARK)
 
     index_header_row = index_title_row + 1
     index_headers = ["Indicador", "Significado", "Interpretación resumida"]
@@ -1532,25 +1556,15 @@ def _build_metadata_sheet(
         worksheet.append([_safe_text(value) for value in definition])
 
     definitions_end = index_header_row + len(definitions)
-    definitions_table = Table(
-        displayName="TablaDefinicionesIndices",
-        ref=f"A{index_header_row}:C{definitions_end}",
-    )
-    definitions_table.tableStyleInfo = TableStyleInfo(
-        name="TableStyleMedium4",
-        showRowStripes=True,
-    )
-    worksheet.add_table(definitions_table)
-    _apply_row_borders(worksheet, index_header_row + 1, definitions_end, 3)
+    _style_body(worksheet, index_header_row + 1, definitions_end, 3)
+    _add_table(worksheet, "TablaDefinicionesIndices", index_header_row, definitions_end, 3)
+    for row_number in range(index_header_row + 1, definitions_end + 1):
+        worksheet.cell(row_number, 1).font = _font(bold=True)
+        worksheet.cell(row_number, 3).alignment = Alignment(
+            horizontal="left", vertical="center", wrap_text=True, indent=1
+        )
 
-    worksheet.column_dimensions["A"].width = 29
-    worksheet.column_dimensions["B"].width = 40
-    worksheet.column_dimensions["C"].width = 64
-    worksheet.column_dimensions["D"].width = 24
-    worksheet.column_dimensions["E"].width = 24
-    worksheet.column_dimensions["F"].width = 24
     worksheet.freeze_panes = "A5"
-    worksheet.sheet_view.showGridLines = False
     return worksheet
 
 
@@ -1564,24 +1578,29 @@ def _build_summary_sheet(
     species_sheet,
     species_rows: list[list[object]],
     activity_sheet,
+    site_name: str,
     chao1: float | None = None,
     precision: float | None = None,
 ):
     worksheet = workbook.active
     worksheet.title = "Resumen"
+    for column in range(1, 13):
+        worksheet.column_dimensions[get_column_letter(column)].width = 12
+    worksheet.column_dimensions["A"].width = 34
+    worksheet.column_dimensions["B"].width = 17
+    worksheet.column_dimensions["C"].width = 3
     _style_title(
         worksheet,
         "BirdMonitor · Informe de monitorización",
-        f"Resumen visual del periodo {period}",
+        f"{site_name}   |   Periodo: {period}   |   Generado: {datetime.now():%d/%m/%Y %H:%M}",
         12,
     )
-    worksheet.sheet_view.showGridLines = False
 
     reviewed = sum(_review_status(item) != "unreviewed" for item in detections)
     confidence = (
         mean(item.confidence for item in valid_detections)
         if valid_detections
-        else 0.0
+        else "Sin datos"
     )
     alerts = sum(
         str(metric.quality_status or "unknown").casefold()
@@ -1589,107 +1608,97 @@ def _build_summary_sheet(
         for metric in audio_metrics
     )
 
-    kpis = [
-        ["Indicador", "Valor"],
-        ["Detecciones totales", len(detections)],
-        ["Detecciones válidas de aves", len(valid_detections)],
-        ["Especies identificadas", len({_effective_species(item) for item in valid_detections})],
-        ["Confianza media", confidence],
-        ["Revisiones completadas", reviewed],
-        ["Pendientes de revisión", len(detections) - reviewed],
-        ["Ciclos de grabación", len(audio_metrics)],
-        ["Alertas de calidad", alerts],
-        ["Nodos incluidos", len(devices)],
-        ["Especies estimadas (Chao1)", chao1 if chao1 is not None else "Sin datos"],
-        ["Precisión de BirdNET revisada", precision if precision is not None else "Sin revisiones"],
+    sections = [
+        ("Detecciones", [
+            ("Detecciones totales", len(detections), FORMAT_INTEGER),
+            ("Detecciones válidas de aves", len(valid_detections), FORMAT_INTEGER),
+            ("Confianza media", confidence, FORMAT_PERCENT),
+        ]),
+        ("Biodiversidad", [
+            ("Especies identificadas", len(species_rows), FORMAT_INTEGER),
+            ("Especies estimadas (Chao1)", chao1 if chao1 is not None else "Sin datos", "0.0"),
+        ]),
+        ("Revisión humana", [
+            ("Revisiones completadas", reviewed, FORMAT_INTEGER),
+            ("Pendientes de revisión", len(detections) - reviewed, FORMAT_INTEGER),
+            ("Precisión de BirdNET revisada", precision if precision is not None else "Sin revisiones", FORMAT_PERCENT),
+        ]),
+        ("Captura de audio", [
+            ("Ciclos de grabación", len(audio_metrics), FORMAT_INTEGER),
+            ("Alertas de calidad", alerts, FORMAT_INTEGER),
+            ("Nodos incluidos", len(devices), FORMAT_INTEGER),
+        ]),
     ]
-    for row_index, row in enumerate(kpis, start=4):
-        for column_index, value in enumerate(row, start=1):
-            worksheet.cell(row_index, column_index, value=value)
-
-    _style_header_row(worksheet, 4, 2)
-    for row_number in range(5, 4 + len(kpis)):
-        worksheet.cell(row_number, 1).font = Font(bold=True, color=COLOR_TEXT)
-        worksheet.cell(row_number, 1).fill = PatternFill(
-            "solid",
-            fgColor=COLOR_GREEN_LIGHT if row_number % 2 else "F3F6F4",
-        )
-        worksheet.cell(row_number, 2).font = Font(
-            bold=True,
-            size=13,
-            color=COLOR_GREEN,
-        )
-        worksheet.cell(row_number, 2).alignment = Alignment(horizontal="center")
-        worksheet.cell(row_number, 1).border = THIN_BORDER
-        worksheet.cell(row_number, 2).border = THIN_BORDER
-    worksheet.cell(8, 2).number_format = "0.0%"
-    worksheet.cell(3 + len(kpis), 2).number_format = "0.0%"  # precision de BirdNET, ultima fila
+    row_number = 4
+    for section, indicators in sections:
+        worksheet.cell(row_number, 1, value=section)
+        _style_header_row(worksheet, row_number, 2)
+        worksheet.row_dimensions[row_number].height = 20
+        for label, value, number_format in indicators:
+            row_number += 1
+            worksheet.row_dimensions[row_number].height = 20
+            for column, content in enumerate((label, value), start=1):
+                cell = worksheet.cell(row_number, column, value=content)
+                cell.border = THIN_BORDER
+                cell.font = _font() if column == 1 else _font(size=12, bold=True, color=COLOR_GREEN)
+                cell.alignment = Alignment(
+                    horizontal="left" if column == 1 else "right", vertical="center", indent=1
+                )
+            cell.number_format = number_format
+        row_number += 1
 
     if species_rows:
-        max_row = min(4 + len(species_rows), 14)
-        chart = BarChart()
-        chart.type = "bar"
-        chart.style = 10
-        chart.title = "Especies más detectadas"
-        chart.y_axis.title = "Especie"
-        chart.x_axis.title = "Detecciones"
-        chart.height = 7.8
-        chart.width = 13.5
-        chart.add_data(
-            Reference(species_sheet, min_col=2, min_row=4, max_row=max_row),
-            titles_from_data=True,
-        )
-        chart.set_categories(
-            Reference(species_sheet, min_col=1, min_row=5, max_row=max_row)
-        )
-        chart.legend = None
-        worksheet.add_chart(chart, "D4")
+        species_chart = _species_chart(species_sheet, len(species_rows))
+        species_chart.width = 20
+        worksheet.add_chart(species_chart, "D4")
     else:
         worksheet["D5"] = "No hay detecciones válidas para representar."
-        worksheet["D5"].font = Font(italic=True, color=COLOR_MUTED)
+        worksheet["D5"].font = _font(italic=True, color=COLOR_MUTED)
+    activity_chart = _activity_chart(activity_sheet)
+    activity_chart.width = 20
+    worksheet.add_chart(activity_chart, "D18")
 
-    activity_chart = LineChart()
-    activity_chart.style = 13
-    activity_chart.title = "Actividad por hora"
-    activity_chart.y_axis.title = "Detecciones"
-    activity_chart.x_axis.title = "Hora"
-    activity_chart.height = 7.8
-    activity_chart.width = 13.5
-    activity_chart.add_data(
-        Reference(activity_sheet, min_col=3, min_row=4, max_row=28),
-        titles_from_data=True,
-    )
-    activity_chart.set_categories(
-        Reference(activity_sheet, min_col=1, min_row=5, max_row=28)
-    )
-    activity_chart.legend = None
-    worksheet.add_chart(activity_chart, "D20")
+    def section_title(row: int, text: str) -> None:
+        worksheet.cell(row, 1, value=text).font = _font(size=12, bold=True, color=COLOR_DARK)
+        worksheet.row_dimensions[row].height = 22
 
-    worksheet["A17"] = "Cómo leer este informe"
-    worksheet["A17"].font = Font(size=14, bold=True, color=COLOR_DARK)
-    worksheet.merge_cells("A17:B17")
-    worksheet["A18"] = (
-        "Los agregados usan la especie corregida cuando existe. Las detecciones "
-        "marcadas como ruido, dudosas o descartadas se conservan en Detecciones, "
-        "pero no cuentan en actividad ni en los índices. N representa eventos de "
-        "detección, no individuos. Los resultados son descriptivos y solo se "
-        "comparan bajo el mismo nodo, micrófono, configuración y esfuerzo. "
-        "La hoja Diversidad recoge la evolución semanal y la riqueza estimada; "
-        "Fiabilidad BirdNET indica cuánto acierta el modelo según las revisiones."
-    )
-    worksheet["A18"].alignment = Alignment(wrap_text=True, vertical="top")
-    worksheet["A18"].font = Font(color=COLOR_MUTED)
-    worksheet.merge_cells("A18:B26")
+    section_title(20, "Cómo leer este informe")
+    notes = [
+        "N son eventos de detección, no individuos.",
+        "Si hay corrección humana, se usa la especie corregida.",
+        "Ruido, dudosas y descartadas siguen en Detecciones, pero no cuentan en los agregados.",
+        "Compara resultados solo con el mismo nodo, micrófono, configuración y esfuerzo.",
+    ]
+    for row, note in enumerate(notes, start=21):
+        worksheet.merge_cells(start_row=row, start_column=1, end_row=row, end_column=2)
+        worksheet.cell(row, 1, value=f"• {note}").font = _font(color=COLOR_MUTED)
+        worksheet.cell(row, 1).alignment = Alignment(wrap_text=True, vertical="top")
+        worksheet.row_dimensions[row].height = 3 + 13 * ceil(len(note) / 50)
 
-    worksheet.column_dimensions["A"].width = 31
-    worksheet.column_dimensions["B"].width = 18
-    for column in range(4, 13):
-        worksheet.column_dimensions[get_column_letter(column)].width = 13
+    contents_row = 33
+    section_title(contents_row, "Contenido del informe")
+    contents = [
+        ("Detecciones", "Todas las detecciones, con su revisión y enlace al audio."),
+        ("Especies", "Detecciones y confianza media de cada especie."),
+        ("Actividad horaria", "Reparto de las detecciones a lo largo del día."),
+        ("Índices ecológicos", "Shannon, Simpson, Pielou y descriptores acústicos por nodo."),
+        ("Diversidad", "Evolución semanal, riqueza estimada y curva de acumulación."),
+        ("Fiabilidad BirdNET", "Cuánto acierta BirdNET según las revisiones humanas."),
+        ("Calidad del audio", "Telemetría de cada ciclo de grabación."),
+        ("Revisiones humanas", "Trazabilidad de cada validación o corrección."),
+        ("Metadatos", "Filtros aplicados, versiones y definición de los indicadores."),
+    ]
+    for row, (sheet_name, description) in enumerate(contents, start=contents_row + 1):
+        link = worksheet.cell(row, 1, value=sheet_name)
+        link.hyperlink = Hyperlink(ref=link.coordinate, location=f"'{sheet_name}'!A1")
+        link.font = _font(color="0563C1", underline="single")
+        worksheet.cell(row, 2, value=description).font = _font()
+        for column in range(1, 13):
+            worksheet.cell(row, column).border = THIN_BORDER
+        worksheet.row_dimensions[row].height = 18
+
     worksheet.freeze_panes = "A4"
-    worksheet.sheet_properties.pageSetUpPr.fitToPage = True
-    worksheet.page_setup.fitToWidth = 1
-    worksheet.page_setup.fitToHeight = 1
-    worksheet.print_area = "A1:L36"
+    worksheet.print_area = f"A1:L{contents_row + len(contents)}"
     return worksheet
 
 
@@ -1773,6 +1782,7 @@ def build_monitoring_workbook(
         species_sheet,
         species_rows,
         activity_sheet,
+        site.name if site else "Todos los sitios",
         chao1,
         precision,
     )
@@ -1783,6 +1793,15 @@ def build_monitoring_workbook(
         worksheet.sheet_properties.tabColor = (
             COLOR_GREEN if worksheet.title != "Metadatos" else COLOR_EARTH
         )
+        worksheet.sheet_view.showGridLines = False
+        worksheet.sheet_properties.pageSetUpPr.fitToPage = True
+        worksheet.page_setup.orientation = "landscape"
+        worksheet.page_setup.paperSize = worksheet.PAPERSIZE_A4
+        worksheet.page_setup.fitToHeight = 1 if worksheet.title == "Resumen" else 0
+        if worksheet.title != "Resumen":
+            worksheet.print_title_rows = "1:4"
+        worksheet.oddFooter.left.text = "BirdMonitor · &A"
+        worksheet.oddFooter.right.text = "Página &P de &N"
 
     output = BytesIO()
     workbook.save(output)

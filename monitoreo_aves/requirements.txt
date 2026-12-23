@@ -1,5 +1,6 @@
 # Dependencias del servidor central y del dashboard, verificadas conjuntamente.
-fastapi==0.129.0
+fastapi==0.168.4
+starlette==1.11.2
 uvicorn==0.41.0
 pydantic==2.12.5
 sqlalchemy==2.0.46
@@ -9,8 +10,12 @@ matplotlib==3.10.8
 soundfile==0.13.1
 pandas==3.0.1
 openpyxl==3.1.5
-python-multipart==0.0.22
+python-multipart==0.0.37
 httpx==0.28.1
+# Transitivas fijadas por avisos de seguridad
+pillow==13.0.0
+requests==2.34.2
+certifi==2026.11.20
 # Lista regional de especies (meta-modelo de BirdNET) para corregir detecciones
 resampy==0.4.3
 audioread==3.1.0

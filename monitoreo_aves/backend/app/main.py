@@ -43,7 +43,7 @@ app.middleware("http")(network_middleware)
 async def frontend_sin_cache(request, call_next):
     # Revalida el frontend en cada carga (el ETag da un 304 casi gratis): el WebView del iPhone no se queda con un index.html viejo.
     response = await call_next(request)
-    if request.url.path.endswith(("/", ".html", ".js", ".css")):
+    if request.scope["path"].endswith(("/", ".html", ".js", ".css")):
         response.headers["Cache-Control"] = "no-cache"
     return response
 

@@ -117,7 +117,7 @@ async def network_middleware(request: Request, call_next):
     )
 
     if not settings.configured:
-        if request.url.path == "/health" and client_is_loopback:
+        if request.scope["path"] == "/health" and client_is_loopback:
             return await call_next(request)
         return JSONResponse(
             status_code=503,

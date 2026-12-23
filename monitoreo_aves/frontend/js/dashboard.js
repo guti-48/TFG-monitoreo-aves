@@ -1813,7 +1813,7 @@ function buildLearningSuggestionBadge(detection) {
     return `
         <div class="learning-suggestion-badge mt-1">
             <i class="bi bi-stars me-1"></i>
-            Sugerencia: ${label}
+            Sugerencia: ${escapeHtml(label)}
             <span>${suggestion.support_count} revisiones - ${confidence}%</span>
         </div>
     `;
@@ -1832,7 +1832,7 @@ function buildLearningSuggestionPanel(detection) {
                     <i class="bi bi-stars me-1"></i>Sugerencia aprendida
                 </span>
                 <p class="mb-0 small">
-                    El sistema propone <strong>${label}</strong> porque ya hay ${suggestion.support_count} revisiones humanas parecidas.
+                    El sistema propone <strong>${escapeHtml(label)}</strong> porque ya hay ${suggestion.support_count} revisiones humanas parecidas.
                 </p>
             </div>
             <button class="btn btn-sm btn-success" onclick="applyLearnedSuggestion(${detection.id})">
@@ -1852,7 +1852,7 @@ function buildReviewBadge(detection) {
     let extra = "";
 
     if (status === "corrected" && detection.review?.corrected_species) {
-        extra = ` → ${cleanName(detection.review.corrected_species)}`;
+        extra = ` → ${escapeHtml(cleanName(detection.review.corrected_species))}`;
     }
 
     return `
@@ -2688,12 +2688,12 @@ async function renderHistoryView(container) {
                             <div>
                                 ${renderSpeciesPreviewTrigger(displayedSpecies, clean)}
                                 ${sci ? `<div class="scientific-name small">${escapeHtml(sci)}</div>` : ''}
-                                ${d.review?.status === "corrected" ? `<div class="text-muted small">Original BirdNET: ${originalClean}</div>` : ""}
+                                ${d.review?.status === "corrected" ? `<div class="text-muted small">Original BirdNET: ${escapeHtml(originalClean)}</div>` : ""}
                                 ${buildLearningSuggestionBadge(d)}
                             </div>
                         </div>
                     </td>
-                    <td>${d.device_name || 'RaspberryPi'}</td>
+                    <td>${escapeHtml(d.device_name || 'RaspberryPi')}</td>
                     <td>
                         <div class="progress" style="height:6px;width:100px;">
                             <div class="progress-bar bg-${d.confidence > 0.8 ? 'success' : 'warning'}"
@@ -2765,7 +2765,7 @@ async function renderHistoryView(container) {
         });
         syncMoreButton();
     } catch (e) {
-        container.innerHTML = `<div class="alert alert-danger">Error: ${e.message}</div>`;
+        container.innerHTML = `<div class="alert alert-danger">Error: ${escapeHtml(e.message)}</div>`;
     }
 }
 
@@ -3390,7 +3390,7 @@ async function renderLiveFeedSplit(d) {
     container.innerHTML = `
         <div class="main-detection-split enhanced-detection w-100">
             <div class="split-photo" style="--photo-bg: url('${escapeHtml(speciesPhotoUrl)}')">
-                <img src="${speciesPhotoUrl}" class="bird-photo" alt="Imagen de referencia de ${escapeHtml(species)}" onerror="this.src='${PLACEHOLDER_IMG}'">
+                <img src="${escapeHtml(speciesPhotoUrl)}" class="bird-photo" alt="Imagen de referencia de ${escapeHtml(species)}" onerror="this.src='${PLACEHOLDER_IMG}'">
                 <div class="photo-overlay-label"><i class="bi bi-camera-fill me-2"></i>Imagen de Referencia</div>
             </div>
             <div class="split-info">
@@ -3405,10 +3405,10 @@ async function renderLiveFeedSplit(d) {
                 </div>
                 ${buildLearningSuggestionPanel(d)}
                 <div class="spectrogram-container mt-auto d-flex flex-column">
-                    <img src="${spectrogramUrl}" class="spectrogram-img" onerror="this.style.opacity='0.3';">
+                    <img src="${escapeHtml(spectrogramUrl)}" class="spectrogram-img" onerror="this.style.opacity='0.3';">
                     <div class="bg-dark text-muted small px-3 py-2 d-flex justify-content-between align-items-center border-top border-secondary mt-auto">
                         <span><i class="bi bi-soundwave me-2"></i>Espectrograma</span>
-                        <span class="font-monospace text-white-50 text-truncate" style="max-width:50%;" title="${d.filename}">${d.filename}</span>
+                        <span class="font-monospace text-white-50 text-truncate" style="max-width:50%;" title="${escapeHtml(d.filename)}">${escapeHtml(d.filename)}</span>
                     </div>
                 </div>
             </div>
@@ -3448,7 +3448,7 @@ function renderTable(data) {
                         <div>
                             ${renderSpeciesPreviewTrigger(displayedSpecies, clean)}
                             ${subtitle}
-                            ${d.review?.status === "corrected" ? `<div class="text-muted small">Original: ${originalClean}</div>` : ""}
+                            ${d.review?.status === "corrected" ? `<div class="text-muted small">Original: ${escapeHtml(originalClean)}</div>` : ""}
                             ${buildLearningSuggestionBadge(d)}
                         </div>
                     </div>
@@ -4185,7 +4185,7 @@ async function renderScienceView(container) {
             });
 
     } catch (e) {
-        container.innerHTML = `<div class="alert alert-danger mt-4">Error al cargar el análisis: ${e.message}</div>`;
+        container.innerHTML = `<div class="alert alert-danger mt-4">Error al cargar el análisis: ${escapeHtml(e.message)}</div>`;
     }
 }
 
@@ -4387,7 +4387,7 @@ async function loadDailyData(dateStr) {
                 <td><span class="badge bg-${d.total_detecciones > 0 ? 'success' : 'secondary'} fs-6">${d.total_detecciones}</span></td>
                 <td><span class="text-white-50">${Number(d.confianza_media || 0).toFixed(3)}</span></td>
                 <td><span class="text-white fw-bold">${d.especies_activas}</span></td>
-                <td class="pe-4 text-muted small">${d.lista_especies.join(', ') || '-'}</td>
+                <td class="pe-4 text-muted small">${escapeHtml(d.lista_especies.join(', ') || '-')}</td>
             </tr>
         `).join('');
 

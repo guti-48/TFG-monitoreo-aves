@@ -241,7 +241,7 @@ def _extract_bearer_token(request: Request) -> str:
 
 def _node_request_allowed(request: Request) -> bool:
     method = request.method.upper()
-    path = request.url.path
+    path = request.scope["path"]
     return (
         (method, path) in NODE_PERMISSIONS
         or (method == "GET" and path.startswith("/stream/hls/"))
@@ -261,7 +261,8 @@ def _csrf_is_valid(request: Request) -> bool:
 
 async def security_middleware(request: Request, call_next):
     settings = get_security_settings()
-    path = request.url.path
+    # La ruta que usa el enrutador; request.url se reconstruye con la cabecera Host, que controla el cliente.
+    path = request.scope["path"]
 
     if path.startswith("/replication/v1/"):
         replica_hash = os.getenv("BIRDMONITOR_REPLICATION_TOKEN_HASH", "")
